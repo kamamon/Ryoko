@@ -254,6 +254,31 @@ const Reg = {
   remove(id) { LS.set('ryoko.trips', this.all().filter((t) => t.id !== id)); LS.del('ryoko.cache.' + id); LS.del('ryoko.out.' + id); LS.del('ryoko.view.' + id); },
 };
 
+/** 引き継ぎで受け取ったが、まだ合言葉を入れていない旅行のID */
+const Known = {
+  all() { const have = new Set(Reg.all().map((t) => t.id)); return (LS.get('ryoko.known', []) || []).filter((id) => /^[a-z0-9]{6,24}$/.test(id) && !have.has(id)); },
+  add(ids) { const cur = new Set(LS.get('ryoko.known', []) || []); for (const id of ids) if (/^[a-z0-9]{6,24}$/.test(id) && !Reg.get(id)) cur.add(id); LS.set('ryoko.known', [...cur].slice(-12)); },
+  remove(id) { LS.set('ryoko.known', (LS.get('ryoko.known', []) || []).filter((x) => x !== id)); },
+};
+/** ほかのブラウザやホーム画面のアプリへ持っていく情報(共有先と旅行のID。合言葉は入らない) */
+function carryQuery() {
+  const parts = [];
+  const db = !configDb() && cleanDbUrl(LS.get('ryoko.db', ''));
+  if (db) parts.push('db=' + encodeURIComponent(db.replace(/^https:\/\//, '')));
+  const ids = Reg.all().filter((t) => t.db !== 'local').map((t) => t.id).concat(Known.all()).slice(0, 10);
+  if (ids.length) parts.push('k=' + ids.join('.'));
+  return parts.join('&');
+}
+/** 受け取った引き継ぎ情報を、この端末に取りこむ。何か増えたら true */
+function applyCarry(q) {
+  let changed = false;
+  const db = cleanDbUrl(q.get('db'));
+  if (db && !defaultDb()) { LS.set('ryoko.db', db); changed = true; }
+  const ids = String(q.get('k') || '').split('.').filter((id) => /^[a-z0-9]{6,24}$/.test(id) && !Reg.get(id));
+  if (ids.length) { const before = Known.all().length; Known.add(ids); if (Known.all().length !== before) changed = true; }
+  return changed;
+}
+
 class AppError extends Error { constructor(code) { super(code); this.code = code; } }
 
 async function createTrip({ db, name, start, end, password, myName }) {
@@ -308,7 +333,7 @@ class Trip {
     this.raw = LS.get('ryoko.cache.' + reg.id, {}) || {};
     this.pending = LS.get('ryoko.out.' + reg.id, {}) || {};
     this.local = {}; this.sealed = {}; this.items = {};
-    this.state = { info: null, members: [], bars: [], decisions: [] };
+    this.state = { info: null, members: [], bars: [], decisions: [], checks: [], ticks: {} };
     this.conn = reg.db === 'local' ? 'local' : 'connecting';
     this.subs = new Set(); this.cache = new Map(); this.seq = 0; this.chain = Promise.resolve();
     this.ready = false; this.gotRemote = false; this.retry = 0; this.flushing = false; this.stopped = false;
@@ -356,7 +381,7 @@ class Trip {
     const sealedAtStart = Object.assign({}, this.sealed);
     const flat = {};
     if (typeof this.raw.info === 'string') flat.info = this.raw.info;
-    for (const k of ['m', 'b', 'k']) {
+    for (const k of ['m', 'b', 'k', 'c', 'x']) {
       const g = this.raw[k];
       if (g && typeof g === 'object') for (const id of Object.keys(g)) if (typeof g[id] === 'string') flat[k + '/' + id] = g[id];
     }
@@ -379,15 +404,17 @@ class Trip {
   compose() {
     const all = Object.assign({}, this.items);
     for (const [p, o] of Object.entries(this.local)) { if (o == null) delete all[p]; else all[p] = o; }
-    const st = { info: all.info || null, members: [], bars: [], decisions: [] };
+    const st = { info: all.info || null, members: [], bars: [], decisions: [], checks: [], ticks: {} };
     for (const [p, o] of Object.entries(all)) {
       const i = p.indexOf('/');
       if (i < 0) continue;
       const row = Object.assign({}, o, { id: p.slice(i + 1) });
       const kind = p.slice(0, i);
       if (kind === 'm') st.members.push(row); else if (kind === 'b') st.bars.push(row); else if (kind === 'k') st.decisions.push(row);
+      else if (kind === 'c') st.checks.push(row); else if (kind === 'x') st.ticks[row.id] = row;
     }
     st.members.sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name), 'ja'));
+    st.checks.sort((a, b) => (a.order || 0) - (b.order || 0));
     this.state = st;
     if (st.info) {
       const r = this.reg;
@@ -464,6 +491,6 @@ class Trip {
 Object.assign(R, {
   LS, h, rid, clamp, DAY, WD, pad, dateToDay, dayToDate, dtToMin, minToDt, dayParts, fmtDay, fmtClock, fmtSpan, nowMin, todayStr, fmtStamp, barRange,
   CATS, catOf, TOPICS, MEMBER_COLORS, b64u, keysFromMaster, cleanDbUrl, configDb, defaultDb, testDb, openDB, localDB,
-  Reg, AppError, createTrip, checkTrip, uploadLocalTrip, Trip,
+  Reg, Known, carryQuery, applyCarry, AppError, createTrip, checkTrip, uploadLocalTrip, Trip,
 });
 })();

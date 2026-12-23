@@ -2,27 +2,33 @@
 (() => {
 'use strict';
 const R = window.R;
-const { h, LS, DAY, rid, dateToDay, dayToDate, dtToMin, minToDt, fmtDay, fmtSpan, fmtStamp, todayStr, barRange, CATS, catOf, TOPICS, MEMBER_COLORS, Reg } = R;
+const { h, LS, DAY, WD, rid, dateToDay, dayToDate, dtToMin, minToDt, dayParts, fmtDay, fmtClock, fmtSpan, fmtStamp, nowMin, barRange, CATS, catOf, TOPICS, MEMBER_COLORS, Reg, Known } = R;
 const app = document.getElementById('app');
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+const colorOf = (m) => MEMBER_COLORS[((m && m.color) || 0) % MEMBER_COLORS.length];
 
 /* ---------- 共通の部品 ---------- */
 let toastTimer = null;
 R.toast = function (msg, opt = {}) {
   const box = document.getElementById('toasts');
   clearTimeout(toastTimer);
+  const hide = () => { box.replaceChildren(); if (box.hidePopover) { try { box.hidePopover(); } catch (e) { /* noop */ } } };
   const el = h('div', { class: 'toast', role: 'status' }, h('span', { class: 'toast-m' }, msg),
-    opt.undo ? h('button', { type: 'button', class: 'toast-b', onclick: () => { opt.undo(); box.replaceChildren(); } }, '元に戻す') : null);
+    opt.undo ? h('button', { type: 'button', class: 'toast-b', onclick: () => { opt.undo(); hide(); } }, '元に戻す') : null);
   box.replaceChildren(el);
   if (box.showPopover) { try { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } catch (e) { /* noop */ } }
-  toastTimer = setTimeout(() => { box.replaceChildren(); if (box.hidePopover) { try { box.hidePopover(); } catch (e) { /* noop */ } } }, opt.undo ? 6000 : opt.long ? 6000 : 2600);
+  toastTimer = setTimeout(hide, opt.undo ? 6000 : opt.long ? 6000 : 2600);
 };
 const toast = R.toast;
 
 const ICONS = {
+  sum: '<rect x="3.5" y="4" width="7" height="7" rx="1.5" stroke-width="2"/><rect x="13.5" y="4" width="7" height="4.5" rx="1.5" stroke-width="2"/><rect x="13.5" y="12" width="7" height="8" rx="1.5" stroke-width="2"/><rect x="3.5" y="14.5" width="7" height="5.5" rx="1.5" stroke-width="2"/>',
   bars: '<path d="M3 6h11M7 12h13M4 18h9" stroke-width="3.2" stroke-linecap="round"/>',
-  stamp: '<circle cx="12" cy="12" r="8.2" stroke-width="2"/><path d="M8.3 12.3l2.6 2.6 4.8-5.4" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
+  check: '<rect x="3.5" y="3.5" width="17" height="17" rx="3" stroke-width="2"/><path d="M7.8 12.4l2.9 2.9 5.6-6.2" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
   people: '<circle cx="9" cy="8.5" r="3.2" stroke-width="2"/><path d="M3 19c.6-3.4 3-5 6-5s5.4 1.6 6 5" stroke-width="2" stroke-linecap="round"/><path d="M16 6.2a3 3 0 010 5.6M18.2 14.6c1.6.7 2.5 2.1 2.8 4.4" stroke-width="2" stroke-linecap="round"/>',
   back: '<path d="M14.5 5l-7 7 7 7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
+  tick: '<path d="M5.5 12.5l4.2 4.2 8.8-9.6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -31,29 +37,53 @@ function icon(name) {
   return s;
 }
 
-const openSheets = new Set();
+/* 下から出るシート。Androidの「戻る」でも閉じられるように、履歴に1つ積んでおく */
+const sheets = [];
+let sheetSeq = Date.now();
+try { if (history.state && history.state.sheet) history.replaceState(null, ''); } catch (e) { /* noop */ }
+window.addEventListener('popstate', () => {
+  const cur = (history.state && history.state.sheet) || 0;
+  for (const s of sheets.slice()) if (s.id > cur && s.dlg.open) s.dlg.close();
+  if (cur && !sheets.some((s) => s.id === cur)) { try { history.back(); } catch (e) { /* noop */ } }
+});
 function sheet(title, build, opt = {}) {
+  const id = ++sheetSeq;
   const dlg = h('dialog', { class: 'sheet' });
   const body = h('div', { class: 'sheet-b' });
   const close = () => { if (dlg.open) dlg.close(); };
-  dlg.append(h('div', { class: 'sheet-in' },
-    h('div', { class: 'sheet-h' }, h('h2', {}, title), h('button', { type: 'button', class: 'x', 'aria-label': '閉じる', onclick: close }, '×')), body));
+  const head = h('div', { class: 'sheet-h' }, h('i', { class: 'grab', 'aria-hidden': 'true' }), h('h2', {}, title), h('button', { type: 'button', class: 'x', 'aria-label': '閉じる', onclick: close }, '×'));
+  const inner = h('div', { class: 'sheet-in' }, head, body);
+  dlg.append(inner);
   document.body.append(dlg);
-  openSheets.add(dlg);
-  dlg.addEventListener('close', () => { openSheets.delete(dlg); dlg.remove(); if (opt.onClose) opt.onClose(); });
+  const rec = { id, dlg };
+  sheets.push(rec);
+  dlg.addEventListener('close', () => {
+    const i = sheets.indexOf(rec);
+    if (i >= 0) sheets.splice(i, 1);
+    dlg.remove();
+    try { if (history.state && history.state.sheet === id) history.back(); } catch (e) { /* noop */ }
+    if (opt.onClose) opt.onClose();
+  });
   dlg.addEventListener('click', (e) => { if (e.target === dlg) close(); });
+  // 見出しを下へ引っぱると閉じる
+  let sy = null;
+  head.addEventListener('pointerdown', (e) => { if (e.target.closest('.x')) return; sy = e.clientY; try { head.setPointerCapture(e.pointerId); } catch (err) { /* noop */ } });
+  head.addEventListener('pointermove', (e) => { if (sy == null) return; const dy = Math.max(0, e.clientY - sy); inner.style.transform = dy > 4 ? `translateY(${dy}px)` : ''; });
+  const drop = (e) => { if (sy == null) return; const dy = e.clientY - sy; sy = null; inner.style.transform = ''; if (dy > 90) close(); };
+  head.addEventListener('pointerup', drop); head.addEventListener('pointercancel', () => { sy = null; inner.style.transform = ''; });
   build(body, close);
   dlg.showModal();
+  try { history.pushState({ sheet: id }, ''); } catch (e) { /* noop */ }
   return { close, el: dlg };
 }
-function closeSheets() { for (const d of [...openSheets]) if (d.open) d.close(); }
+function closeSheets() { for (const s of sheets.slice()) if (s.dlg.open) s.dlg.close(); }
 function ask(title, msg, okLabel, danger) {
   return new Promise((res) => {
     let ok = false;
     sheet(title, (body, close) => {
       body.append(h('p', { class: 'ask-m' }, msg),
-        h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'やめる'),
-          h('button', { type: 'button', class: 'btn ' + (danger ? 'dangerfill' : 'pri'), onclick: () => { ok = true; close(); } }, okLabel)));
+        h('div', { class: 'sheet-f' }, h('button', { type: 'button', class: 'btn', onclick: close }, 'やめる'),
+          h('button', { type: 'button', class: 'btn grow ' + (danger ? 'dangerfill' : 'pri'), onclick: () => { ok = true; close(); } }, okLabel)));
     }, { onClose: () => res(ok) });
   });
 }
@@ -63,7 +93,7 @@ function chips(items, picked, onPick, opt = {}) {
   const box = h('div', { class: 'chips' + (opt.wrap === false ? '' : ' wrap'), role: 'group' });
   const draw = () => box.replaceChildren(...items.map((it) => {
     const on = opt.multi ? picked.has(it.id) : picked === it.id;
-    return h('button', { type: 'button', class: 'chip' + (it.cls ? ' ' + it.cls : '') + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: () => {
+    return h('button', { type: 'button', class: 'chip' + (it.cls ? ' ' + it.cls : '') + (on ? ' on' : ''), 'aria-pressed': String(on), 'aria-label': it.aria || null, onclick: () => {
       if (opt.multi) { if (picked.has(it.id)) { if (picked.size > 1 || opt.allowNone) picked.delete(it.id); } else picked.add(it.id); }
       else picked = it.id;
       onPick(picked); draw();
@@ -91,16 +121,69 @@ function tripDates(start, end) {
   const a = dateToDay(start), z = end ? dateToDay(end) : a;
   return a === z ? fmtDay(a) : `${fmtDay(a)}〜${fmtDay(z)}`;
 }
+const baseUrl = () => location.origin + location.pathname;
 function shareLink(reg) {
-  const base = location.origin + location.pathname;
   const extra = reg.db !== 'local' && reg.db !== R.configDb() ? `?db=${encodeURIComponent(reg.db.replace(/^https:\/\//, ''))}` : '';
-  return `${base}#/t/${reg.id}${extra}`;
+  return `${baseUrl()}#/t/${reg.id}${extra}`;
 }
 function cover(title, sub, right, backHref) {
   return h('header', { class: 'cover' },
     backHref ? h('a', { class: 'cover-back', href: backHref, 'aria-label': 'もどる' }, icon('back')) : null,
     h('div', { class: 'cover-t' }, h('h1', {}, title), sub ? h('p', { class: 'cover-s' }, sub) : null),
     right || null);
+}
+
+/* ---------- チェックリストの候補を、旅行の内容から作る ---------- */
+const CK_GROUPS = ['予約・手配', '持ち物', '出発前'];
+const defaultScope = (group) => (group === '予約・手配' ? 'one' : 'each');
+function suggestChecks(st) {
+  const info = st.info || {}, out = [];
+  const [G1, G2, G3] = CK_GROUPS;
+  const add = (group, scope, text) => out.push({ group, scope, text });
+  const d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start);
+  const nights = Math.max(0, d1 - d0), month = dayParts(d0).m;
+  const text = [info.name || ''].concat(st.bars.map((b) => `${b.title || ''} ${b.memo || ''}`), st.decisions.map((k) => `${k.title || ''} ${k.body || ''}`)).join('\n');
+  const has = (re) => re.test(text);
+  const FLIGHT = /飛行機|空港|フライト|航空|JAL|ANA|LCC|ピーチ|ジェットスター|スカイマーク|羽田|成田|関空|伊丹/i;
+  const ABROAD = /海外|パスポート|入国|出国|ハワイ|グアム|韓国|ソウル|台湾|台北|バンコク|ベトナム|シンガポール|ヨーロッパ|アメリカ|香港/;
+  const TRAIN = /新幹線|電車|特急|JR|切符|きっぷ|鉄道/i, CAR = /レンタカー|ドライブ|運転|高速|車で|マイカー|駐車/;
+  const SEA = /海水浴|ビーチ|プール|ダイビング|シュノーケル|マリン|SUP|川遊び|泳/i, SNOW = /スキー|スノボ|スノーボード|ゲレンデ/;
+  const CAMP = /キャンプ|BBQ|バーベキュー|テント|コテージ|グランピング/i, ONSEN = /温泉|銭湯|サウナ/, HIKE = /登山|ハイキング|トレッキング|山登り/;
+
+  const stays = [...new Set(st.bars.filter((b) => b.cat === 'stay').map((b) => b.title || '宿'))].slice(0, 3);
+  if (stays.length) for (const t of stays) add(G1, 'one', `宿の予約を確かめる(${t})`);
+  else if (nights > 0) add(G1, 'one', '宿を予約する');
+  if (has(FLIGHT)) add(G1, 'one', '航空券を予約する');
+  if (has(TRAIN)) add(G1, 'one', '切符・指定席を予約する');
+  if (has(/レンタカー/)) add(G1, 'one', 'レンタカーを予約する');
+  if (has(/夜行バス|高速バス|バスツアー/)) add(G1, 'one', 'バスを予約する');
+  if (has(/ディズニー|USJ|ユニバ|遊園地|テーマパーク|ライブ|フェス|観戦|チケット|水族館|美術館/i)) add(G1, 'one', 'チケットを買う');
+  if (has(ABROAD)) add(G1, 'one', '海外旅行保険に入る');
+  if (has(CAMP)) add(G1, 'one', '食材を買い出す');
+  for (const k of st.decisions.filter((v) => v.status === 'open').slice(0, 5)) add(G1, 'one', `決める: ${k.title}`);
+  if (!st.decisions.some((k) => k.topic === '集合') && !st.bars.some((b) => /集合/.test(b.title || ''))) add(G1, 'one', '集合の場所と時間を決める');
+  if (!st.decisions.some((k) => k.topic === 'お金')) add(G1, 'one', '費用の分け方を決める');
+  add(G1, 'one', '予約の内容を全員に伝える');
+
+  add(G2, 'each', '財布・現金'); add(G2, 'each', 'スマホ・充電器'); add(G2, 'each', '身分証・保険証'); add(G2, 'each', '常備薬');
+  if (nights > 0) { add(G2, 'each', `着替え(${nights}泊分)`); add(G2, 'each', '洗面用具'); }
+  add(G2, 'each', '折りたたみ傘');
+  if (has(FLIGHT)) add(G2, 'each', '航空券の控え(予約番号)');
+  if (has(ABROAD)) { add(G2, 'each', 'パスポート'); add(G2, 'each', '変換プラグ'); }
+  if (has(TRAIN)) add(G2, 'each', '切符・ICカード');
+  if (has(CAR)) { add(G2, 'each', '運転免許証(運転する人)'); add(G2, 'one', 'ETCカード'); }
+  if (has(SEA)) { add(G2, 'each', '水着'); add(G2, 'each', 'タオル'); add(G2, 'each', '日焼け止め'); add(G2, 'each', 'サンダル'); }
+  if (has(SNOW)) { add(G2, 'each', 'ウェア・手袋・ゴーグル'); add(G2, 'each', '防寒インナー'); }
+  if (has(CAMP)) { add(G2, 'each', '虫よけ'); add(G2, 'each', '軍手'); add(G2, 'one', 'ごみ袋'); }
+  if (has(ONSEN)) add(G2, 'each', 'タオル・着替え袋');
+  if (has(HIKE)) { add(G2, 'each', '歩きやすい靴'); add(G2, 'each', '雨具'); add(G2, 'each', '飲み物'); }
+  if ([12, 1, 2].includes(month)) { add(G2, 'each', '防寒着・手袋'); add(G2, 'each', 'カイロ'); }
+  else if ([6, 7, 8, 9].includes(month)) { add(G2, 'each', '帽子'); add(G2, 'each', '日焼け止め'); add(G2, 'each', '飲み物'); }
+
+  add(G3, 'each', '戸締まり・火の元を確かめる'); add(G3, 'each', 'スマホを充電する');
+  const norm = (s) => String(s).replace(/\s+/g, '');
+  const seen = new Set(st.checks.map((c) => norm(c.text || '')));
+  return out.filter((o) => { const k = norm(o.text); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
 /* ---------- ホーム ---------- */
@@ -114,9 +197,12 @@ function demoChart() {
     row('けん', MEMBER_COLORS[3], [['play', 36, 24, '釣り'], ['move', 80, 16, '先に帰る']]),
     h('figcaption', {}, 'みんなの予定を横棒で並べて、空いている時間をひと目で比べられます。'));
 }
+function transferLink() { const c = R.carryQuery(); return c ? `${baseUrl()}#/?${c}` : ''; }
 function homeScreen() {
   const trips = Reg.all().sort((a, b) => (b.opened || 0) - (a.opened || 0));
+  const known = Known.all();
   const db = R.defaultDb();
+  const link = transferLink();
   const el = h('div', { class: 'screen home' },
     h('header', { class: 'cover cover-home' }, h('h1', { class: 'wordmark' }, 'Ryoko'), h('p', { class: 'tagline' }, '旅行ごとに、みんなの予定と決まったことをひとつに。')),
     h('main', { class: 'page' },
@@ -124,26 +210,35 @@ function homeScreen() {
         ? h('section', {}, h('h2', { class: 'sec' }, 'この端末にある旅行'),
           h('ul', { class: 'triplist' }, trips.map((t) => h('li', {}, h('a', { href: '#/t/' + t.id },
             h('b', {}, t.name || '(名前なし)'), h('span', { class: 'num dates' }, tripDates(t.start, t.end)),
-            t.db === 'local' ? h('span', { class: 'tag' }, 'この端末だけ') : null)))))
-        : demoChart(),
+            t.db === 'local' ? h('span', { class: 'tag' }, 'この端末だけ') : null, h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))))))
+        : (known.length ? null : demoChart()),
+      known.length ? h('section', {}, h('h2', { class: 'sec' }, '合言葉を入れると開ける旅行'),
+        h('ul', { class: 'triplist' }, known.map((id, i) => h('li', { class: 'known' }, h('a', { href: '#/t/' + id }, h('b', {}, `引き継いだ旅行${known.length > 1 ? ' ' + (i + 1) : ''}`), h('span', { class: 'dates' }, '合言葉を入れて開く'), h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
+          h('button', { type: 'button', class: 'x', 'aria-label': 'この一覧から消す', onclick: () => { Known.remove(id); route(); } }, '×'))))) : null,
       h('div', { class: 'actions' },
         h('a', { class: 'btn pri big', href: '#/new' }, '旅行の枠を作る'),
         h('a', { class: 'btn big', href: '#/join' }, '招待された旅行に参加する')),
-      db ? h('p', { class: 'fine' }, h('a', { href: '#/setup' }, '共有の設定を見る'))
-        : h('div', { class: 'note' }, h('b', {}, 'みんなで共有するには、最初に一度だけ準備がいります。'),
-          h('p', {}, '準備の前でも、この端末だけで工程表をためせます。'),
-          h('a', { class: 'btn sm', href: '#/setup' }, '共有の準備をする'))));
-  return { el };
+      db ? null : h('div', { class: 'note' },
+        isStandalone() ? h('b', {}, 'ホーム画面のアプリは、ブラウザとは保存場所が別です。') : h('b', {}, 'みんなで共有するには、最初に一度だけ準備がいります。'),
+        isStandalone() ? h('p', {}, 'ブラウザで使っていた内容は、ブラウザ側の「引き継ぎ用のリンクをコピー」を押して、上の「招待された旅行に参加する」に貼ると引き継げます。') : h('p', {}, '準備の前でも、この端末だけで工程表をためせます。'),
+        h('a', { class: 'btn sm', href: '#/setup' }, '共有の準備をする')),
+      link ? h('div', { class: 'handover' },
+        h('h2', { class: 'sec' }, 'ほかのブラウザやホーム画面へ引き継ぐ'),
+        h('p', { class: 'fld-h' }, 'ホーム画面に追加したアプリや別のブラウザは、保存場所が別になります。下のリンクをコピーして、引き継ぎ先の「招待された旅行に参加する」に貼ると、共有先と旅行の一覧を持っていけます(合言葉は入れ直します)。'),
+        h('div', { class: 'row wrap' },
+          h('button', { type: 'button', class: 'btn', onclick: async () => { toast((await copyText(link)) ? '引き継ぎ用のリンクをコピーしました' : 'コピーできませんでした'); } }, '引き継ぎ用のリンクをコピー'),
+          h('a', { class: 'btn', href: '#/setup' }, '共有の設定'))) : null));
+  return { el, path: '' };
 }
 
 /* ---------- 枠を作る ---------- */
 function newScreen() {
   const db = R.defaultDb();
-  const name = h('input', { type: 'text', maxlength: '40', placeholder: '例: 沖縄 年末旅行', required: true, autocomplete: 'off' });
+  const name = h('input', { type: 'text', maxlength: '40', placeholder: '例: 沖縄 年末旅行', required: true, autocomplete: 'off', enterkeyhint: 'next' });
   const start = h('input', { type: 'date', required: true });
   const end = h('input', { type: 'date', required: true });
-  const pw = h('input', { type: 'text', maxlength: '60', placeholder: '6文字以上がおすすめ', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
-  const me = h('input', { type: 'text', maxlength: '20', placeholder: '例: たろう', required: true, autocomplete: 'nickname', value: LS.get('ryoko.myname', '') || '' });
+  const pw = h('input', { type: 'text', maxlength: '60', placeholder: '6文字以上がおすすめ', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'next' });
+  const me = h('input', { type: 'text', maxlength: '20', placeholder: '例: たろう', required: true, autocomplete: 'nickname', value: LS.get('ryoko.myname', '') || '', enterkeyhint: 'done' });
   const err = h('p', { class: 'err', role: 'alert' });
   const go = h('button', { type: 'submit', class: 'btn pri big' }, '枠を作る');
   start.addEventListener('change', () => { if (!end.value || end.value < start.value) end.value = start.value; end.min = start.value; });
@@ -159,7 +254,7 @@ function newScreen() {
       const reg = await R.createTrip(Object.assign({ db: db || 'local' }, v));
       LS.set('ryoko.myname', v.myName);
       sessionStorage.setItem('ryoko.fresh', reg.id);
-      location.hash = '#/t/' + reg.id;
+      location.hash = '#/t/' + reg.id + '/chart';
     } catch (ex) { err.textContent = errText(ex); go.disabled = false; go.textContent = '枠を作る'; }
   } },
     field('旅行の名前', name),
@@ -169,25 +264,30 @@ function newScreen() {
     field('あなたの名前', me),
     err, go,
     db ? null : h('p', { class: 'fld-h' }, '共有の準備がまだなので、この端末だけの旅行として作ります。準備ができたら、そのまま共有に切り替えられます。'));
-  return { el: h('div', { class: 'screen' }, cover('旅行の枠を作る', null, null, '#/'), h('main', { class: 'page' }, form)) };
+  return { el: h('div', { class: 'screen' }, cover('旅行の枠を作る', null, null, '#/'), h('main', { class: 'page' }, form)), path: 'new' };
 }
 
 /* ---------- 参加する ---------- */
 function joinScreen(id, dbParam) {
   const err = h('p', { class: 'err', role: 'alert' });
   if (!id) {
-    const link = h('input', { type: 'text', placeholder: '招待リンクをここに貼る', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const link = h('input', { type: 'text', placeholder: 'リンクをここに貼る', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'go' });
     const form = h('form', { class: 'form', onsubmit: (e) => {
       e.preventDefault();
       const v = link.value.trim();
-      const m = /#\/t\/([a-z0-9]{6,24})(\?[^\s]*)?/i.exec(v) || /^([a-z0-9]{8,24})$/i.exec(v);
-      if (!m) { err.textContent = '招待リンクの形ではないようです。もう一度コピーして貼ってください。'; return; }
-      location.hash = '#/t/' + m[1].toLowerCase() + (m[2] || '');
-    } }, field('招待リンク', link, '作った人から送られたリンクを、そのまま開いても参加できます。'), err, h('button', { type: 'submit', class: 'btn pri big' }, '次へ'));
-    return { el: h('div', { class: 'screen' }, cover('旅行に参加する', null, null, '#/'), h('main', { class: 'page' }, form)) };
+      const m = /#\/t\/([a-z0-9]{6,24})(?:\/[a-z]+)?(\?[^\s]*)?/i.exec(v) || /^([a-z0-9]{8,24})$/i.exec(v);
+      if (m) { location.hash = '#/t/' + m[1].toLowerCase() + (m[2] || ''); return; }
+      // 引き継ぎ用のリンク(共有先と旅行の一覧だけが入っている)
+      const qi = v.indexOf('?');
+      const q = new URLSearchParams(qi < 0 ? '' : v.slice(qi + 1));
+      if (/#\//.test(v) && (q.get('db') || q.get('k'))) { R.applyCarry(q); toast('引き継ぎました'); location.hash = '#/'; return; }
+      err.textContent = 'リンクの形ではないようです。もう一度コピーして貼ってください。';
+    } }, field('招待リンク、または引き継ぎ用のリンク', link, '作った人から送られた招待リンクは、そのまま開いても参加できます。'), err, h('button', { type: 'submit', class: 'btn pri big' }, '次へ'),
+      h('button', { type: 'button', class: 'btn big', onclick: async () => { try { const t = await navigator.clipboard.readText(); if (t) link.value = t.trim(); } catch (ex) { toast('貼り付けられませんでした。入力らんを長押しして貼り付けてください'); } } }, 'コピーしたリンクを貼り付ける'));
+    return { el: h('div', { class: 'screen' }, cover('旅行に参加する', null, null, '#/'), h('main', { class: 'page' }, form)), path: 'join' };
   }
   const linkDb = R.cleanDbUrl(dbParam);
-  const pw = h('input', { type: 'text', placeholder: '合言葉', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+  const pw = h('input', { type: 'text', placeholder: '合言葉', required: true, autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'go' });
   const go = h('button', { type: 'submit', class: 'btn pri big' }, '開く');
   const form = h('form', { class: 'form', onsubmit: async (e) => {
     e.preventDefault(); err.textContent = '';
@@ -198,13 +298,14 @@ function joinScreen(id, dbParam) {
       const found = await R.checkTrip({ db, id, password: pw.value });
       if (linkDb && !R.defaultDb()) LS.set('ryoko.db', linkDb);
       Reg.save(Object.assign(found, { me: null, name: '', opened: Date.now() }));
+      Known.remove(id);
       route();
     } catch (ex) {
       err.textContent = ex && ex.code === 'nodb' ? 'このリンクには共有先の情報がありません。作った人に、もう一度リンクを送ってもらってください。' : errText(ex);
       go.disabled = false; go.textContent = '開く';
     }
-  } }, h('p', { class: 'lead' }, '招待された旅行を開きます。作った人から聞いた合言葉を入れてください。'), field('合言葉(パスワード)', pw), err, go);
-  return { el: h('div', { class: 'screen' }, cover('旅行に参加する', null, null, '#/'), h('main', { class: 'page' }, form)) };
+  } }, h('p', { class: 'lead' }, '旅行を開きます。作った人から聞いた合言葉を入れてください。'), field('合言葉(パスワード)', pw), err, go);
+  return { el: h('div', { class: 'screen' }, cover('旅行に参加する', null, null, '#/'), h('main', { class: 'page' }, form)), path: null };
 }
 
 /* ---------- 共有の準備 ---------- */
@@ -244,40 +345,52 @@ function setupScreen() {
       return;
     }
     LS.set('ryoko.db', clean);
+    syncUrl('setup');
     msg.className = 'okmsg';
     msg.textContent = r.tooOpen ? '保存しました。ただしルールがゆるく、だれでも一覧を見られる状態です。手順3のルールに貼りかえることをおすすめします。' : '保存しました。この端末で作る旅行は、これで共有できます。';
   } }, 'つながるか確かめて保存する');
   const rules = h('pre', { class: 'code' }, RULES);
-  const step = (n, title, ...body) => h('li', {}, h('b', { class: 'step-t' }, title), ...body);
+  const step = (title, ...body) => h('li', {}, h('b', { class: 'step-t' }, title), ...body);
   const el = h('div', { class: 'screen' }, cover('共有の準備', null, null, '#/'),
     h('main', { class: 'page prose' },
-      h('p', { class: 'lead' }, 'みんなの端末で同じ内容を見るために、データの置き場所を1つ用意します。Googleの「Firebase」を無料の範囲で使います。作業は最初の1回だけ、5分ほどです。'),
+      h('p', { class: 'lead' }, 'みんなの端末で同じ内容を見るために、データの置き場所を1つ用意します。Googleの「Firebase」を無料の範囲で使います。作業は最初の1回だけ、5分ほどです。参加する人は、この準備もアカウントもいりません。'),
       cfg ? h('p', { class: 'okmsg' }, 'この準備はもう済んでいます(共有先は設定ファイルに登録されています)。') : null,
       h('ol', { class: 'steps' },
-        step(1, 'Firebase のプロジェクトを作る', h('p', {}, h('a', { href: 'https://console.firebase.google.com/', target: '_blank', rel: 'noopener' }, 'Firebase コンソール'), ' を開き、Googleアカウントでログインして、プロジェクトを作成します。名前は「ryoko」など何でもかまいません。アナリティクスは使わなくて大丈夫です。')),
-        step(2, 'Realtime Database を作る', h('p', {}, 'メニューの「構築」から「Realtime Database」を選び、「データベースを作成」を押します。場所は日本に近い「シンガポール」、ルールは「ロックモード」を選びます。')),
-        step(3, 'ルールを貼りかえる', h('p', {}, '「ルール」タブを開き、中身をぜんぶ消して下の文に貼りかえ、「公開」を押します。'), rules,
-          h('button', { type: 'button', class: 'btn sm', onclick: async () => { toast((await copyText(RULES)) ? 'ルールをコピーしました' : 'コピーできませんでした。長押しで選んでください'); } }, 'ルールをコピーする')),
-        step(4, 'URLをここに貼る', h('p', {}, '「データ」タブの上に出ているURL(https://〜)をコピーして、下に貼ります。'), field('データベースのURL', url), msg, go)),
+        step('Firebase のプロジェクトを作る', h('p', {}, h('a', { href: 'https://console.firebase.google.com/', target: '_blank', rel: 'noopener' }, 'Firebase コンソール'), ' を開き、Googleアカウントでログインして「プロジェクトを作成」を押します。名前は「ryoko」など何でもかまいません。Googleアナリティクスなどはオフのままで大丈夫です。')),
+        step('Realtime Database を作る', h('p', {}, 'メニューから「Realtime Database」を開き、「データベースを作成」を押します(似た名前の「Firestore Database」ではありません)。場所は日本に近い「シンガポール」、ルールは「ロックモード」を選びます。')),
+        step('ルールを貼りかえる', h('p', {}, '「ルール」タブを開き、中身をぜんぶ消して下の文に貼りかえ、「公開」を押します。'), rules,
+          h('button', { type: 'button', class: 'btn', onclick: async () => { toast((await copyText(RULES)) ? 'ルールをコピーしました' : 'コピーできませんでした。長押しで選んでください'); } }, 'ルールをコピーする')),
+        step('URLをここに貼る', h('p', {}, '「データ」タブの上に出ているURL(https://〜firebasedatabase.app)をコピーして、下に貼ります。ブラウザのアドレスらんのURLとは別のものです。'), field('データベースのURL', url), msg, go)),
       h('h2', { class: 'sec' }, '中身は守られます'),
       h('p', {}, '予定や決まったことは、合言葉から作った鍵でこの端末の中で暗号化してから送ります。置き場所に残るのは暗号文だけで、合言葉を知らない人には読めません。'),
-      h('p', { class: 'fine' }, 'URLを設定ファイル(config.js)に書いておくと、招待リンクが短くなります。')));
-  return { el };
+      h('p', { class: 'fine' }, 'ホーム画面に追加したアプリや別のブラウザでは、保存場所が別になります。そのときは、最初の画面の「引き継ぎ用のリンクをコピー」を使うか、もう一度このURLを貼ってください。')));
+  return { el, path: 'setup' };
 }
 
 /* ---------- 旅行の画面 ---------- */
+const TABS = ['sum', 'chart', 'check', 'members'];
 function tripScreen(reg, tabArg) {
   reg.opened = Date.now(); Reg.save(reg);
   const trip = new R.Trip(reg);
-  let tab = ['chart', 'decisions', 'members'].includes(tabArg) ? tabArg : 'chart';
-  let chart = null, raf = 0, dead = false, asked = false, filter = 'all';
+  let tab = TABS.includes(tabArg) ? tabArg : (tabArg === 'decisions' ? 'sum' : (LS.get('ryoko.tab.' + reg.id, 'sum') || 'sum'));
+  if (!TABS.includes(tab)) tab = 'sum';
+  let chart = null, raf = 0, dead = false, asked = false;
   const head = h('header', { class: 'cover cover-trip' });
   const main = h('main', { class: 'tmain' });
   const nav = h('nav', { class: 'tnav', 'aria-label': '画面の切り替え' });
   const el = h('div', { class: 'screen trip' }, head, main, nav);
   const st = () => trip.state;
   const memberName = (id) => { if (id === 'all') return 'みんな'; const m = st().members.find((x) => x.id === id); return m ? m.name : ''; };
+  const whoItems = () => [{ id: 'all', label: 'みんな' }].concat(st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: colorOf(m) })));
+  const keepScroll = (list) => { const old = main.querySelector('.list'); const t = old ? old.scrollTop : 0; main.replaceChildren(list); list.scrollTop = t; };
 
+  function go(id) {
+    if (tab === id) return;
+    if (tab === 'chart' && chart) { chart.select(null); chart.stash(); }
+    tab = id; LS.set('ryoko.tab.' + reg.id, id);
+    syncUrl(`t/${reg.id}/${id}`);
+    drawNav(); main.replaceChildren(); drawMain();
+  }
   function drawHead() {
     const info = st().info, s = trip.status();
     head.replaceChildren(
@@ -287,10 +400,10 @@ function tripScreen(reg, tabArg) {
       h('span', { class: 'sync sync-' + s.code, role: 'status' }, s.text));
   }
   function drawNav() {
-    const b = (id, label, ic) => h('button', { type: 'button', class: tab === id ? 'on' : '', 'aria-current': tab === id ? 'page' : null, onclick: () => { if (tab === id) return; if (tab === 'chart' && chart) { chart.select(null); chart.stash(); } tab = id; history.replaceState(null, '', `#/t/${reg.id}/${id}`); drawNav(); drawMain(true); } }, icon(ic), label);
-    nav.replaceChildren(b('chart', '工程表', 'bars'), b('decisions', '決まったこと', 'stamp'), b('members', 'メンバー', 'people'));
+    const b = (id, label, ic) => h('button', { type: 'button', class: tab === id ? 'on' : '', 'aria-current': tab === id ? 'page' : null, onclick: () => go(id) }, icon(ic), h('span', {}, label));
+    nav.replaceChildren(b('sum', 'まとめ', 'sum'), b('chart', '工程表', 'bars'), b('check', 'チェック', 'check'), b('members', 'メンバー', 'people'));
   }
-  function drawMain(switched) {
+  function drawMain() {
     if (!trip.ready) { main.replaceChildren(h('p', { class: 'wait' }, '読みこんでいます…')); return; }
     if (!st().info) {
       const s = trip.status();
@@ -298,27 +411,28 @@ function tripScreen(reg, tabArg) {
       return;
     }
     if (tab === 'chart') {
-      if (!chart) chart = new R.Chart({ trip, onEdit: editBar, onCopy: copyBar, onMember: editMember, onAddMember: () => editMember(null), onCompare: compareSheet });
+      if (!chart) chart = new R.Chart({ trip, onEdit: editBar, onCopy: copyBar, onMember: editMember, onAddMember: () => editMember(null), onCompare: compareSheet, onOptions: optionsSheet });
       const back = chart.el.parentNode !== main;
       if (back) main.replaceChildren(chart.el);
       chart.render();
       if (back) chart.unstash();
-    } else if (tab === 'decisions') drawDecisions(switched);
-    else drawMembers(switched);
+    } else if (tab === 'sum') drawSum();
+    else if (tab === 'check') drawCheck();
+    else drawMembers();
   }
-  function refresh() { if (dead) return; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { if (dead) return; drawHead(); drawMain(false); whoAmI(); }); }
+  function refresh() { if (dead) return; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { if (dead) return; drawHead(); drawMain(); whoAmI(); }); }
 
   /* --- 自分はだれか --- */
-  function whoAmI() {
-    if (asked || !trip.ready || !st().info) return;
-    if (trip.me()) return;
+  function whoAmI(force) {
+    if ((asked && !force) || !trip.ready || !st().info) return;
+    if (trip.me() && !force) return;
     if (trip.reg.db !== 'local' && !trip.gotRemote) return;
     asked = true;
     sheet('あなたはだれですか', (body, close) => {
       const pick = (id) => { reg.me = id; Reg.save(reg); close(); refresh(); };
-      const name = h('input', { type: 'text', maxlength: '20', placeholder: '名前', value: LS.get('ryoko.myname', '') || '' });
+      const name = h('input', { type: 'text', maxlength: '20', placeholder: '名前', value: st().members.length ? '' : (LS.get('ryoko.myname', '') || ''), enterkeyhint: 'done' });
       body.append(
-        st().members.length ? h('div', { class: 'who' }, st().members.map((m) => h('button', { type: 'button', class: 'btn', onclick: () => pick(m.id) }, h('i', { class: 'dot', style: { background: MEMBER_COLORS[(m.color || 0) % MEMBER_COLORS.length] } }), m.name))) : null,
+        st().members.length ? h('div', { class: 'who' }, st().members.map((m) => h('button', { type: 'button', class: 'btn big', onclick: () => pick(m.id) }, h('i', { class: 'dot', style: { background: colorOf(m) } }), m.name))) : null,
         h('form', { class: 'form tight', onsubmit: (e) => {
           e.preventDefault();
           const v = name.value.trim();
@@ -327,7 +441,7 @@ function tripScreen(reg, tabArg) {
           reg.me = id; reg.meName = v; Reg.save(reg); LS.set('ryoko.myname', v);
           trip.put('m', { id, name: v, color: st().members.length % MEMBER_COLORS.length, order: Date.now() });
           close(); refresh();
-        } }, field(st().members.length ? '一覧にいないときは、名前を入れて加わる' : '名前を入れて加わる', name), h('button', { type: 'submit', class: 'btn pri' }, 'この名前で加わる')));
+        } }, field(st().members.length ? '一覧にいないときは、名前を入れて加わる' : '名前を入れて加わる', name), h('button', { type: 'submit', class: 'btn pri big' }, 'この名前で加わる')));
     });
   }
 
@@ -335,29 +449,34 @@ function tripScreen(reg, tabArg) {
   function editBar(bar, isNew) {
     const d = Object.assign({ title: '', cat: 'play', memo: '', who: 'all', allDay: false }, bar);
     const r0 = barRange(d);
-    let sDate = dayToDate(Math.floor(r0.sm / DAY)), eDate, sTime = '09:00', eTime = '10:00';
+    const sDate = dayToDate(Math.floor(r0.sm / DAY));
+    let eDate, sTime = '09:00', eTime = '10:00';
     if (d.allDay) eDate = dayToDate(Math.floor((r0.em - 1) / DAY));
     else { sTime = minToDt(r0.sm).slice(11); eDate = minToDt(r0.em).slice(0, 10); eTime = minToDt(r0.em).slice(11); }
     let whoSet = new Set([d.who]);
-    const whoItems = [{ id: 'all', label: 'みんな' }].concat(st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: MEMBER_COLORS[(m.color || 0) % MEMBER_COLORS.length] })));
     const title = h('input', { type: 'text', maxlength: '40', placeholder: '例: 空港に集合', value: d.title || '', autocomplete: 'off', enterkeyhint: 'done' });
-    const iSD = h('input', { type: 'date', value: sDate, required: true }), iED = h('input', { type: 'date', value: eDate, required: true });
-    const iST = h('input', { type: 'time', value: sTime, step: '300' }), iET = h('input', { type: 'time', value: eTime, step: '300' });
+    const iSD = h('input', { type: 'date', value: sDate, required: true, 'aria-label': 'はじめの日' }), iED = h('input', { type: 'date', value: eDate, required: true, 'aria-label': 'おわりの日' });
+    const iST = h('input', { type: 'time', value: sTime, step: '300', 'aria-label': 'はじめの時刻' }), iET = h('input', { type: 'time', value: eTime, step: '300', 'aria-label': 'おわりの時刻' });
     const allDay = h('input', { type: 'checkbox', checked: d.allDay ? true : null });
     const memo = h('textarea', { rows: '2', maxlength: '300', placeholder: '場所・持ち物・予約番号など' }); memo.value = d.memo || '';
     const err = h('p', { class: 'err', role: 'alert' });
     const timeRow = h('div', { class: 'when' });
+    const lenRow = h('div', { class: 'chips' });
     const current = () => {
       const o = { title: title.value.trim(), cat: d.cat, memo: memo.value.trim(), allDay: allDay.checked };
       if (o.allDay) { o.s = iSD.value; o.e = iED.value < iSD.value ? iSD.value : iED.value; }
       else { o.s = `${iSD.value}T${iST.value || '09:00'}`; o.e = `${iED.value}T${iET.value || '10:00'}`; }
       return o;
     };
-    const ghost = () => { if (isNew && chart && iSD.value && iED.value) chart.setGhost(Object.assign(current(), { who: [...whoSet][0] })); };
+    const ghost = () => { if (isNew && chart && tab === 'chart' && iSD.value && iED.value) chart.setGhost(Object.assign(current(), { who: [...whoSet][0] })); };
+    // 長さをワンタップで決める
+    const setLen = (min) => { if (!iSD.value || !iST.value) return; const ne = minToDt(dtToMin(`${iSD.value}T${iST.value}`) + min); iED.value = ne.slice(0, 10); iET.value = ne.slice(11); ghost(); };
     const drawWhen = () => {
       timeRow.replaceChildren(
         h('div', { class: 'when-r' }, h('span', { class: 'when-l' }, 'はじめ'), iSD, allDay.checked ? null : iST),
         h('div', { class: 'when-r' }, h('span', { class: 'when-l' }, 'おわり'), iED, allDay.checked ? null : iET));
+      lenRow.hidden = allDay.checked;
+      lenRow.replaceChildren(...[[30, '30分'], [60, '1時間'], [90, '1時間半'], [120, '2時間'], [180, '3時間']].map(([m, l]) => h('button', { type: 'button', class: 'chip', onclick: () => setLen(m) }, l)));
     };
     // はじめを動かしたら、長さを保ったまま おわり もずらす
     let prevS = allDay.checked ? dateToDay(iSD.value) * DAY : dtToMin(`${iSD.value}T${iST.value}`);
@@ -390,34 +509,33 @@ function tripScreen(reg, tabArg) {
         let firstId = null;
         if (isNew) for (const who of whoSet) { const id = rid(10); firstId = firstId || id; trip.put('b', Object.assign({ id, who }, o)); }
         else { firstId = d.id; trip.put('b', Object.assign({}, bar, o, { who: [...whoSet][0] })); }
-        if (chart) { chart.ghost = null; chart.sel = firstId; chart.render(); chart.reveal(barRange(o).sm); }
+        if (chart) { chart.ghost = null; if (tab === 'chart') { chart.sel = chart.c && chart.c.form === 'list' ? null : firstId; chart.render(); chart.reveal(barRange(o).sm); } }
         close();
       };
       body.append(h('form', { class: 'form tight', onsubmit: (e) => { e.preventDefault(); save(); } },
         field('なにをする', title),
         h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '種類'), chips(CATS.map((k) => ({ id: k.id, label: k.label, cls: 'c-' + k.id, swatch: true })), d.cat, (v) => { d.cat = v; ghost(); })),
         h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, isNew ? 'だれの予定(複数えらべます)' : 'だれの予定'),
-          isNew ? chips(whoItems, whoSet, (v) => { whoSet = v; ghost(); }, { multi: true }) : chips(whoItems, d.who, (v) => { whoSet = new Set([v]); })),
-        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'いつ'), h('label', { class: 'check' }, allDay, '終日(時間を決めない)'), timeRow),
+          isNew ? chips(whoItems(), whoSet, (v) => { whoSet = v; ghost(); }, { multi: true }) : chips(whoItems(), d.who, (v) => { whoSet = new Set([v]); })),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'いつ'), h('label', { class: 'check' }, allDay, '終日(時間を決めない)'), timeRow, lenRow),
         field('メモ', memo),
         err,
-        h('div', { class: 'row end' },
+        !isNew && bar.by ? h('p', { class: 'fine' }, `最後に変えた人: ${bar.by}　${fmtStamp(bar.at)}`) : null,
+        h('div', { class: 'sheet-f' },
           isNew ? null : h('button', { type: 'button', class: 'btn danger', onclick: () => { trip.remove('b', d.id); if (chart) chart.sel = null; close(); toast('削除しました', { undo: () => trip.put('b', bar) }); } }, '削除'),
-          h('span', { class: 'sp' }),
-          h('button', { type: 'submit', class: 'btn pri' }, '保存する')),
-        !isNew && bar.by ? h('p', { class: 'fine' }, `最後に変えた人: ${bar.by}　${fmtStamp(bar.at)}`) : null));
+          h('button', { type: 'submit', class: 'btn pri grow' }, '保存する'))));
     }, { onClose: () => { if (chart && chart.ghost) chart.setGhost(null); } });
     ghost();
     return s;
   }
   function copyBar(bar) {
-    const others = [{ id: 'all', label: 'みんな' }].concat(st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: MEMBER_COLORS[(m.color || 0) % MEMBER_COLORS.length] }))).filter((x) => x.id !== bar.who);
+    const others = whoItems().filter((x) => x.id !== bar.who);
     if (!others.length) { toast('コピー先のメンバーがいません'); return; }
     let picked = new Set();
     sheet('同じ予定をほかの人にも入れる', (body, close) => {
       body.append(h('p', { class: 'lead' }, `「${bar.title || catOf(bar.cat).label}」 ${fmtSpan(barRange(bar).sm, barRange(bar).em, bar.allDay)}`),
         chips(others, picked, (v) => { picked = v; }, { multi: true, allowNone: true }),
-        h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn pri', onclick: () => {
+        h('div', { class: 'sheet-f' }, h('button', { type: 'button', class: 'btn pri grow', onclick: () => {
           if (!picked.size) { close(); return; }
           const made = [];
           for (const who of picked) { const id = rid(10); made.push(id); trip.put('b', Object.assign({}, bar, { id, who })); }
@@ -431,18 +549,42 @@ function tripScreen(reg, tabArg) {
     const all = st().members;
     let shown = new Set(all.filter((m) => !(chart.view.hidden || []).includes(m.id)).map((m) => m.id));
     sheet('比べるメンバーをえらぶ', (body, close) => {
-      const night = h('input', { type: 'checkbox', checked: chart.view.night ? true : null });
-      const apply = () => { chart.view.hidden = all.filter((m) => !shown.has(m.id)).map((m) => m.id); chart.view.night = night.checked; chart.saveView(); chart.render(); };
+      const apply = () => { chart.view.hidden = all.filter((m) => !shown.has(m.id)).map((m) => m.id); chart.saveView(); chart.render(); };
       const box = h('div', {});
-      const draw = () => box.replaceChildren(chips(all.map((m) => ({ id: m.id, label: m.name, swatch: true, color: MEMBER_COLORS[(m.color || 0) % MEMBER_COLORS.length] })), shown, (v) => { shown = v; apply(); }, { multi: true }));
+      const draw = () => box.replaceChildren(chips(all.map((m) => ({ id: m.id, label: m.name, swatch: true, color: colorOf(m) })), shown, (v) => { shown = v; apply(); }, { multi: true }));
       draw();
-      night.addEventListener('change', apply);
       body.append(h('p', { class: 'lead' }, 'えらんだ人だけを並べます。「全員の空き」も、えらんだ人で数え直します。'), box,
+        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn', onclick: () => { shown = new Set(all.map((m) => m.id)); apply(); draw(); } }, '全員を出す'),
+          trip.me() ? h('button', { type: 'button', class: 'btn', onclick: () => { shown = new Set([reg.me]); apply(); draw(); } }, '自分だけ') : null),
         h('p', { class: 'fld-h' }, '「全員の空き」は、時間の決まった予定と「都合が悪い」が入っていない所です。終日の宿泊などは空きとして数えます。'),
-        h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn sm', onclick: () => { shown = new Set(all.map((m) => m.id)); apply(); draw(); } }, '全員を出す'),
-          trip.me() ? h('button', { type: 'button', class: 'btn sm', onclick: () => { shown = new Set([reg.me]); apply(); draw(); } }, '自分だけ') : null),
-        h('label', { class: 'check' }, night, '深夜(0〜6時)も表示する'),
-        h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn pri', onclick: close }, '閉じる')));
+        h('div', { class: 'sheet-f' }, h('button', { type: 'button', class: 'btn pri grow', onclick: close }, '閉じる')));
+    });
+  }
+  function optionsSheet() {
+    if (!chart) return;
+    sheet('表示のしかた', (body, close) => {
+      const v = chart.view;
+      const draw = () => {
+        const c = chart.c, z = chart.zoomInfo();
+        const night = h('input', { type: 'checkbox', checked: v.night ? true : null });
+        night.addEventListener('change', () => { v.night = night.checked; chart.saveView(); chart.render(); });
+        const stamp = h('input', { type: 'checkbox', checked: v.stampOn ? true : null });
+        stamp.addEventListener('change', () => { v.stampOn = stamp.checked; chart.saveView(); chart.select(null); chart.render(); });
+        body.replaceChildren(...[
+          h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '並べ方'),
+            chips([{ id: 'who', label: '人ごと' }, { id: 'cat', label: '種類ごと' }], c.group, (g) => { v.group = g; chart.saveView(); chart.select(null); chart.render(); draw(); }),
+            h('span', { class: 'fld-h' }, c.group === 'cat' ? '移動・食事・宿泊などの種類で行を分けます。丸の色がだれの予定かを表します。' : 'メンバーごとに行を分けて、予定を見比べます。')),
+          h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '大きさ'),
+            h('div', { class: 'row tight' },
+              h('button', { type: 'button', class: 'btn', disabled: z.min, onclick: () => { chart.zoomStep(-1); draw(); } }, '− 縮める'),
+              h('button', { type: 'button', class: 'btn', disabled: z.max, onclick: () => { chart.zoomStep(1); draw(); } }, '＋ 広げる'),
+              h('button', { type: 'button', class: 'btn', onclick: () => { chart.zoomFit(); draw(); } }, c.mode === 'time' ? '1日を画面に収める' : '全期間を収める')),
+            h('span', { class: 'fld-h' }, '工程表を2本の指でつまんでも、大きさを変えられます。')),
+          c.group === 'who' ? h('label', { class: 'check' }, stamp, h('span', {}, '連続入力(タップだけで予定を入れる)', h('span', { class: 'fld-h blk' }, '「都合が悪い」日をまとめて入れるときなどに便利です。'))) : null,
+          c.mode === 'time' ? h('label', { class: 'check' }, night, '深夜(0〜6時)も表示する') : null,
+          h('div', { class: 'sheet-f' }, h('button', { type: 'button', class: 'btn pri grow', onclick: close }, '閉じる'))].filter(Boolean));
+      };
+      draw();
     });
   }
 
@@ -450,7 +592,7 @@ function tripScreen(reg, tabArg) {
   function editMember(m) {
     const isNew = !m;
     let color = isNew ? st().members.length % MEMBER_COLORS.length : (m.color || 0);
-    const name = h('input', { type: 'text', maxlength: '20', placeholder: '名前', value: isNew ? '' : m.name, autocomplete: 'off' });
+    const name = h('input', { type: 'text', maxlength: '20', placeholder: '名前', value: isNew ? '' : m.name, autocomplete: 'off', enterkeyhint: 'done' });
     const err = h('p', { class: 'err', role: 'alert' });
     sheet(isNew ? 'メンバーを追加する' : 'メンバーを変える', (body, close) => {
       body.append(h('form', { class: 'form tight', onsubmit: (e) => {
@@ -462,10 +604,10 @@ function tripScreen(reg, tabArg) {
         close();
       } },
         field('名前', name),
-        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '色'), chips(MEMBER_COLORS.map((c, i) => ({ id: i, label: '', swatch: true, color: c, cls: 'colorchip' })), color, (v) => { color = v; })),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '色'), chips(MEMBER_COLORS.map((c, i) => ({ id: i, label: '', aria: `色${i + 1}`, swatch: true, color: c, cls: 'colorchip' })), color, (v) => { color = v; })),
         err,
-        !isNew && m.id !== reg.me ? h('button', { type: 'button', class: 'btn sm', onclick: () => { reg.me = m.id; Reg.save(reg); close(); refresh(); toast(`${m.name} を自分にしました`); } }, 'この人を自分にする') : null,
-        h('div', { class: 'row end' },
+        !isNew && m.id !== reg.me ? h('button', { type: 'button', class: 'btn', onclick: () => { reg.me = m.id; Reg.save(reg); close(); refresh(); toast(`${m.name} を自分にしました`); } }, 'この人を自分にする') : null,
+        h('div', { class: 'sheet-f' },
           !isNew && m.id !== reg.me ? h('button', { type: 'button', class: 'btn danger', onclick: async () => {
             close();
             const mine = st().bars.filter((b) => b.who === m.id);
@@ -474,7 +616,7 @@ function tripScreen(reg, tabArg) {
             trip.remove('m', m.id);
             toast(`${m.name} を外しました`, { undo: () => { trip.put('m', m); mine.forEach((b) => trip.put('b', b)); } });
           } }, '外す') : null,
-          h('span', { class: 'sp' }), h('button', { type: 'submit', class: 'btn pri' }, isNew ? '追加する' : '保存する'))));
+          h('button', { type: 'submit', class: 'btn pri grow' }, isNew ? '追加する' : '保存する'))));
     });
   }
   function exportText() {
@@ -494,6 +636,13 @@ function tripScreen(reg, tabArg) {
         L.push(`　${span}　[${memberName(x.b.who)}] ${x.b.title || catOf(x.b.cat).label}`);
       }
     }
+    if (st().checks.length) {
+      L.push('', '■チェックリスト');
+      for (const g of checkGroups()) {
+        L.push(`[${g.name}]`);
+        for (const it of g.items) { const p = progress(it); L.push(`　${p.done >= p.total ? '☑' : '□'} ${it.text}${it.scope === 'one' ? (it.who && memberName(it.who) ? `(担当: ${memberName(it.who)})` : '') : `(${p.done}/${p.total}人)`}`); }
+      }
+    }
     return L.join('\n');
   }
   function editInfo() {
@@ -509,66 +658,65 @@ function tripScreen(reg, tabArg) {
         trip.put('info', Object.assign({}, info, { name: name.value.trim(), start: start.value, end: end.value }));
         close();
       } }, field('旅行の名前', name), h('div', { class: 'row2' }, field('始まる日', start), field('終わる日', end)), err,
-        h('div', { class: 'row end' }, h('button', { type: 'submit', class: 'btn pri' }, '保存する'))));
+        h('div', { class: 'sheet-f' }, h('button', { type: 'submit', class: 'btn pri grow' }, '保存する'))));
     });
   }
   function shareSheet(fresh) {
     const link = shareLink(reg);
     sheet(fresh ? '枠ができました' : '招待する', (body, close) => {
+      const copyBtn = h('button', { type: 'button', class: 'btn', onclick: async () => { const ok = await copyText(link); copyBtn.textContent = ok ? 'コピーしました' : 'コピーできませんでした'; } }, 'リンクをコピー');
       body.append(
-        h('p', { class: 'lead' }, 'このリンクを参加する人に送ってください。合言葉は、リンクとは別に伝えるのが安全です。'),
+        h('p', { class: 'lead' }, 'このリンクを参加する人に送ってください。参加する人はアカウントもアプリもいりません。合言葉は、リンクとは別に伝えるのが安全です。'),
         h('div', { class: 'linkbox' }, link),
-        h('div', { class: 'row' },
-          navigator.share ? h('button', { type: 'button', class: 'btn pri', onclick: () => { navigator.share({ title: st().info ? st().info.name : 'Ryoko', text: `「${st().info ? st().info.name : '旅行'}」の予定を共有します`, url: link }).catch(() => {}); } }, 'リンクを送る') : null,
-          h('button', { type: 'button', class: 'btn', onclick: async () => { toast((await copyText(link)) ? 'リンクをコピーしました' : 'コピーできませんでした'); } }, 'リンクをコピー')),
-        h('div', { class: 'row end' }, h('button', { type: 'button', class: 'btn', onclick: close }, '閉じる')));
+        h('div', { class: 'sheet-f' },
+          copyBtn,
+          navigator.share ? h('button', { type: 'button', class: 'btn pri grow', onclick: () => { navigator.share({ title: st().info ? st().info.name : 'Ryoko', text: `「${st().info ? st().info.name : '旅行'}」の予定を共有します`, url: link }).catch(() => {}); } }, 'リンクを送る') : h('button', { type: 'button', class: 'btn pri grow', onclick: close }, '閉じる')));
     });
   }
   function drawMembers() {
     const info = st().info, local = reg.db === 'local', db = R.defaultDb();
-    const keep = main.querySelector('.list') ? main.querySelector('.list').scrollTop : 0;
     const list = h('div', { class: 'list' },
       h('h2', { class: 'sec' }, 'メンバー'),
       h('ul', { class: 'mlist' }, st().members.map((m) => h('li', {}, h('button', { type: 'button', onclick: () => editMember(m) },
-        h('i', { class: 'dot', style: { background: MEMBER_COLORS[(m.color || 0) % MEMBER_COLORS.length] } }), h('span', { class: 'mname' }, m.name),
+        h('i', { class: 'dot', style: { background: colorOf(m) } }), h('span', { class: 'mname' }, m.name),
         m.id === reg.me ? h('span', { class: 'tag' }, '自分') : null, h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))))),
-      h('button', { type: 'button', class: 'btn', onclick: () => editMember(null) }, '＋ メンバーを追加する'),
+      h('button', { type: 'button', class: 'btn big', onclick: () => editMember(null) }, '＋ メンバーを追加する'),
       h('p', { class: 'fld-h' }, 'まだ参加していない人の名前も、先に入れておけます。'),
 
       h('h2', { class: 'sec' }, '招待'),
       local
         ? h('div', { class: 'note' }, h('b', {}, 'この旅行は、いまこの端末だけにあります。'),
           db ? h('p', {}, '共有を始めると、リンクと合言葉でほかの人も開けるようになります。') : h('p', {}, 'ほかの人と共有するには、先に共有の準備をしてください。'),
-          db ? h('button', { type: 'button', class: 'btn pri sm', onclick: async (e) => {
+          db ? h('button', { type: 'button', class: 'btn pri', onclick: async (e) => {
             e.target.disabled = true;
             try { await trip.chain; const next = await R.uploadLocalTrip(reg, db); toast('共有を始めました'); Object.assign(reg, next); route(); }
             catch (ex) { e.target.disabled = false; toast(errText(ex), { long: true }); }
-          } }, '共有を始める') : h('a', { class: 'btn sm', href: '#/setup' }, '共有の準備をする'))
-        : h('div', {}, h('p', {}, 'リンクと合言葉を知っている人が、見たり書いたりできます。'),
-          h('button', { type: 'button', class: 'btn pri', onclick: () => shareSheet(false) }, '招待リンクを出す')),
+          } }, '共有を始める') : h('a', { class: 'btn', href: '#/setup' }, '共有の準備をする'))
+        : h('div', {}, h('p', {}, 'リンクと合言葉を知っている人が、見たり書いたりできます。アカウントはいりません。'),
+          h('button', { type: 'button', class: 'btn pri big', onclick: () => shareSheet(false) }, '招待リンクを出す')),
 
       h('h2', { class: 'sec' }, 'この旅行'),
       h('dl', { class: 'kv' }, h('dt', {}, '名前'), h('dd', {}, info.name), h('dt', {}, '期間'), h('dd', { class: 'num' }, tripDates(info.start, info.end))),
-      h('div', { class: 'row wrap' },
-        h('button', { type: 'button', class: 'btn', onclick: editInfo }, '名前と期間を変える'),
-        h('button', { type: 'button', class: 'btn', onclick: async () => { toast((await copyText(exportText())) ? '文章にしてコピーしました。LINEなどに貼れます' : 'コピーできませんでした'); } }, '予定と決まったことを文章でコピー')),
-      h('button', { type: 'button', class: 'btn danger', onclick: async () => {
-        if (!(await ask('この端末から外す', local ? 'この旅行はこの端末にしかないため、外すと元に戻せません。' : 'この端末の一覧から外します。リンクと合言葉があれば、また開けます。', '外す', true))) return;
-        if (local) { try { await R.localDB.del('trips/' + reg.id); } catch (ex) { /* noop */ } }
-        Reg.remove(reg.id); location.hash = '#/';
-      } }, 'この端末から外す'));
-    main.replaceChildren(list);
-    list.scrollTop = keep;
+      h('div', { class: 'stack' },
+        h('button', { type: 'button', class: 'btn big', onclick: editInfo }, '名前と期間を変える'),
+        h('button', { type: 'button', class: 'btn big', onclick: async () => { toast((await copyText(exportText())) ? '文章にしてコピーしました。LINEなどに貼れます' : 'コピーできませんでした'); } }, '全部を文章にしてコピー(LINE用)'),
+        trip.me() ? h('button', { type: 'button', class: 'btn big', onclick: () => whoAmI(true) }, '自分を選び直す') : null,
+        h('button', { type: 'button', class: 'btn big danger', onclick: async () => {
+          if (!(await ask('この端末から外す', local ? 'この旅行はこの端末にしかないため、外すと元に戻せません。' : 'この端末の一覧から外します。リンクと合言葉があれば、また開けます。', '外す', true))) return;
+          if (local) { try { await R.localDB.del('trips/' + reg.id); } catch (ex) { /* noop */ } }
+          Reg.remove(reg.id); location.hash = '#/';
+        } }, 'この端末から外す')));
+    keepScroll(list);
   }
 
-  /* --- 決まったこと --- */
-  function editDecision(k) {
+  /* --- 決まったこと・検討中 --- */
+  function editDecision(k, preset) {
     const isNew = !k;
-    const d = Object.assign({ title: '', body: '', topic: 'その他', status: 'done' }, k || {});
-    const title = h('input', { type: 'text', maxlength: '60', placeholder: '例: 宿は〇〇ホテルに2泊', value: d.title, autocomplete: 'off' });
+    const d = Object.assign({ title: '', body: '', topic: 'その他', status: 'done' }, preset || {}, k || {});
+    const title = h('input', { type: 'text', maxlength: '60', placeholder: '例: 宿は〇〇ホテルに2泊', value: d.title, autocomplete: 'off', enterkeyhint: 'next' });
     const bodyT = h('textarea', { rows: '4', maxlength: '1000', placeholder: 'くわしい内容(料金・時間・予約した人など)' }); bodyT.value = d.body || '';
     const err = h('p', { class: 'err', role: 'alert' });
-    sheet(isNew ? '決まったことを書く' : '内容を変える', (body, close) => {
+    sheet(isNew ? (d.status === 'open' ? '検討中のことを書く' : '決まったことを書く') : '内容を変える', (body, close) => {
       body.append(h('form', { class: 'form tight', onsubmit: (e) => {
         e.preventDefault();
         const t = title.value.trim();
@@ -580,49 +728,257 @@ function tripScreen(reg, tabArg) {
         h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '状態'), chips([{ id: 'done', label: '決定' }, { id: 'open', label: '検討中' }], d.status, (v) => { d.status = v; })),
         h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '分類'), chips(TOPICS.map((t) => ({ id: t, label: t })), d.topic, (v) => { d.topic = v; })),
         field('内容', bodyT), err,
-        h('div', { class: 'row end' },
+        !isNew && k.by ? h('p', { class: 'fine' }, `最後に変えた人: ${k.by}　${fmtStamp(k.at)}`) : null,
+        h('div', { class: 'sheet-f' },
           isNew ? null : h('button', { type: 'button', class: 'btn danger', onclick: () => { trip.remove('k', k.id); close(); toast('削除しました', { undo: () => trip.put('k', k) }); } }, '削除'),
-          h('span', { class: 'sp' }), h('button', { type: 'submit', class: 'btn pri' }, '保存する')),
-        !isNew && k.by ? h('p', { class: 'fine' }, `最後に変えた人: ${k.by}　${fmtStamp(k.at)}`) : null));
+          h('button', { type: 'submit', class: 'btn pri grow' }, '保存する'))));
     });
   }
-  function drawDecisions() {
+  function nextPlans(limit) {
+    const now = nowMin(), seen = new Set(), out = [];
+    const all = st().bars.map((b) => Object.assign({ b }, barRange(b))).filter((x) => memberName(x.b.who) && x.em > now && !x.b.allDay).sort((a, b) => a.sm - b.sm);
+    for (const x of all) {
+      const key = `${x.sm}|${x.em}|${x.b.title}`;
+      const hit = out.find((o) => o.key === key);
+      if (hit) { hit.who.push(memberName(x.b.who)); continue; }
+      if (seen.size >= limit) break;
+      seen.add(key); out.push({ key, x, who: [memberName(x.b.who)] });
+    }
+    return out;
+  }
+  function drawSum() {
+    const info = st().info, today = Math.floor(nowMin() / DAY), d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start);
     const all = st().decisions.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
     const open = all.filter((k) => k.status === 'open'), done = all.filter((k) => k.status !== 'open');
-    const topics = ['all'].concat(TOPICS.filter((t) => all.some((k) => k.topic === t)));
-    if (!topics.includes(filter)) filter = 'all';
-    const hit = (k) => filter === 'all' || k.topic === filter;
-    const card = (k) => h('li', { class: 'dcard' },
-      h('button', { type: 'button', class: 'hanko' + (k.status === 'open' ? ' open' : ''), 'aria-label': k.status === 'open' ? '検討中。押すと決定にします' : '決定。押すと検討中に戻します', onclick: () => {
-        const next = Object.assign({}, k, { status: k.status === 'open' ? 'done' : 'open' });
-        trip.put('k', next);
-        toast(next.status === 'done' ? '決定にしました' : '検討中に戻しました', { undo: () => trip.put('k', k) });
-      } }, k.status === 'open' ? '検討中' : '決定'),
+    const ck = checkStats();
+    let hero;
+    if (today < d0) hero = h('p', { class: 'hero-n' }, '出発まで あと', h('b', { class: 'num' }, String(d0 - today)), '日');
+    else if (today <= d1) hero = h('p', { class: 'hero-n' }, 'いま', h('b', { class: 'num' }, String(today - d0 + 1)), '日目', d1 > d0 ? h('small', {}, `(全${d1 - d0 + 1}日)`) : null);
+    else hero = h('p', { class: 'hero-n done' }, 'この旅行は終わりました');
+    const stat = (n, label, onclick, sub) => h('button', { type: 'button', class: 'stat', onclick }, h('b', { class: 'num' }, n), h('span', {}, label), sub ? h('small', {}, sub) : null);
+    const jump = (cls) => () => { const t = main.querySelector(cls); if (t) t.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+    const dItem = (k) => h('li', { class: 'drow' + (k.status === 'open' ? ' open' : '') },
       h('button', { type: 'button', class: 'dbody', onclick: () => editDecision(k) },
-        h('b', { class: 'dt' }, k.title), k.body ? h('span', { class: 'dd' }, k.body) : null,
-        h('span', { class: 'dm' }, h('span', { class: 'tag' }, k.topic || 'その他'), `${k.by || ''}　${fmtStamp(k.at)}`)));
-    const keep = main.querySelector('.list') ? main.querySelector('.list').scrollTop : 0;
-    const list = h('div', { class: 'list' },
-      h('button', { type: 'button', class: 'btn pri big', onclick: () => editDecision(null) }, '決まったことを書く'),
-      topics.length > 2 ? chips(topics.map((t) => ({ id: t, label: t === 'all' ? 'すべて' : t })), filter, (v) => { filter = v; drawDecisions(); }, { wrap: false }) : null,
-      !all.length ? h('p', { class: 'empty' }, '宿、集合時間、費用の分け方など、決まったことをここに残しておくと、あとで聞き直さずに済みます。') : null,
-      open.filter(hit).length ? h('section', {}, h('h2', { class: 'sec' }, 'まだ決まっていないこと'), h('ul', { class: 'dlist' }, open.filter(hit).map(card))) : null,
-      done.filter(hit).length ? h('section', {}, h('h2', { class: 'sec' }, '決まったこと'), h('ul', { class: 'dlist' }, done.filter(hit).map(card))) : null);
-    main.replaceChildren(list);
-    list.scrollTop = keep;
+        h('span', { class: 'dtopic' }, k.topic || 'その他'),
+        h('span', { class: 'dmain' }, h('b', { class: 'dt' }, k.title), k.body ? h('span', { class: 'dd' }, k.body) : null, h('span', { class: 'dm' }, `${k.by || ''}　${fmtStamp(k.at)}`))),
+      k.status === 'open' ? h('button', { type: 'button', class: 'btn sm decide', onclick: () => { trip.put('k', Object.assign({}, k, { status: 'done' })); toast('決定にしました', { undo: () => trip.put('k', k) }); } }, '決定にする') : null);
+    const plans = nextPlans(4);
+    const groups = TOPICS.map((t) => ({ t, items: done.filter((k) => (k.topic || 'その他') === t) })).filter((g) => g.items.length);
+    const list = h('div', { class: 'list dash' },
+      h('section', { class: 'hero' }, hero, h('p', { class: 'hero-d num' }, tripDates(info.start, info.end))),
+      h('div', { class: 'stats' },
+        stat(String(done.length), '決まったこと', jump('.sec-done')),
+        stat(String(open.length), '検討中', jump('.sec-open')),
+        stat(ck.total ? `${ck.done}/${ck.total}` : '0', 'チェック', () => go('check'), ck.total ? null : 'まだありません')),
+
+      h('section', { class: 'sec-open' },
+        h('div', { class: 'sec-h' }, h('h2', {}, 'これから決めること'), h('button', { type: 'button', class: 'btn sm', onclick: () => editDecision(null, { status: 'open' }) }, '＋ 書く')),
+        open.length ? h('ul', { class: 'dlist' }, open.map(dItem)) : h('p', { class: 'empty' }, '検討中のことはありません。')),
+
+      h('section', { class: 'sec-done' },
+        h('div', { class: 'sec-h' }, h('h2', {}, '決まったこと', h('i', { class: 'hanko', 'aria-hidden': 'true' }, '決定')), h('button', { type: 'button', class: 'btn sm', onclick: () => editDecision(null, { status: 'done' }) }, '＋ 書く')),
+        groups.length ? groups.map((g) => h('ul', { class: 'dlist' }, g.items.map(dItem))) : h('p', { class: 'empty' }, '宿、集合時間、費用の分け方など、決まったことをここに残しておくと、あとで聞き直さずに済みます。')),
+
+      h('section', {},
+        h('div', { class: 'sec-h' }, h('h2', {}, 'このあとの予定'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('chart') }, '工程表を開く')),
+        plans.length ? h('ul', { class: 'plist' }, plans.map((p) => {
+          const x = p.x, day = Math.floor(x.sm / DAY);
+          return h('li', { class: 'c-' + catOf(x.b.cat).id }, h('span', { class: 'p-when num' }, h('small', {}, fmtDay(day)), fmtClock(x.sm - day * DAY)), h('i', { class: 'li-c' }),
+            h('span', { class: 'p-main' }, h('b', {}, x.b.title || catOf(x.b.cat).label), h('small', {}, p.who.join('・'))));
+        })) : h('p', { class: 'empty' }, st().bars.length ? '時間の決まった予定は、このあとありません。' : 'まだ予定が入っていません。工程表から入れられます。')),
+
+      h('section', {},
+        h('div', { class: 'sec-h' }, h('h2', {}, 'チェックリスト'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('check') }, 'チェックを開く')),
+        ck.total ? h('div', { class: 'meters' }, meter('自分の分', ck.mine), meter('みんなで1つ', ck.shared))
+          : h('p', { class: 'empty' }, '持ち物や予約の確認を、旅行の内容から自動で作れます。')));
+    keepScroll(list);
+  }
+  function meter(label, p) {
+    if (!p.total) return null;
+    return h('div', { class: 'meter' }, h('span', { class: 'meter-l' }, label, h('b', { class: 'num' }, `${p.done}/${p.total}`)),
+      h('span', { class: 'meter-b', role: 'img', 'aria-label': `${label} ${p.total}件のうち${p.done}件が済み` }, h('i', { style: { width: Math.round((p.done / p.total) * 100) + '%' } })));
+  }
+
+  /* --- チェックリスト --- */
+  const tickKey = (it, who) => it.id + '_' + (it.scope === 'one' ? 'all' : who);
+  const ticked = (it, who) => !!st().ticks[tickKey(it, who)];
+  function progress(it) {
+    if (it.scope === 'one') return { done: ticked(it) ? 1 : 0, total: 1 };
+    const ms = st().members;
+    return { done: ms.filter((m) => ticked(it, m.id)).length, total: ms.length };
+  }
+  function setTick(it, who, on) { const id = tickKey(it, who); if (on) { if (!st().ticks[id]) trip.put('x', { id }); } else if (st().ticks[id]) trip.remove('x', id); }
+  function checkGroups() {
+    const names = CK_GROUPS.slice();
+    for (const it of st().checks) if (!names.includes(it.group || '持ち物')) names.push(it.group);
+    return names.map((name) => ({ name, items: st().checks.filter((it) => (it.group || '持ち物') === name) })).filter((g) => g.items.length);
+  }
+  function checkStats() {
+    const mine = { done: 0, total: 0 }, shared = { done: 0, total: 0 };
+    for (const it of st().checks) {
+      if (it.scope === 'one') { shared.total++; if (ticked(it)) shared.done++; }
+      else if (reg.me) { mine.total++; if (ticked(it, reg.me)) mine.done++; }
+    }
+    return { mine, shared, done: mine.done + shared.done, total: mine.total + shared.total };
+  }
+  function removeCheck(it) {
+    const ticks = Object.keys(st().ticks).filter((id) => id.startsWith(it.id + '_'));
+    ticks.forEach((id) => trip.remove('x', id));
+    trip.remove('c', it.id);
+    return () => { trip.put('c', it); ticks.forEach((id) => trip.put('x', { id })); };
+  }
+  function addCheck(text, group, scope) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    return trip.put('c', { id: rid(10), text: t.slice(0, 60), group, scope: scope || defaultScope(group), order: Date.now() + Math.random() });
+  }
+  function editCheck(it, presetGroup) {
+    const isNew = !it;
+    const d = Object.assign({ text: '', group: presetGroup || '持ち物', scope: defaultScope(presetGroup || '持ち物'), who: '' }, it || {});
+    const text = h('input', { type: 'text', maxlength: '60', placeholder: '例: 充電器', value: d.text, autocomplete: 'off', enterkeyhint: 'done' });
+    const groupIn = h('input', { type: 'text', maxlength: '16', placeholder: '新しいグループ名', autocomplete: 'off' });
+    const err = h('p', { class: 'err', role: 'alert' });
+    const groups = [...new Set(CK_GROUPS.concat(st().checks.map((c) => c.group || '持ち物'), [d.group]))];
+    sheet(isNew ? 'チェック項目を追加する' : 'チェック項目を変える', (body, close) => {
+      const extra = h('div', { class: 'fld' });
+      const drawExtra = () => {
+        if (d.scope === 'one') extra.replaceChildren(h('span', { class: 'fld-l' }, '担当'), chips([{ id: '', label: '決めない' }].concat(st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: colorOf(m) }))), d.who || '', (v) => { d.who = v; }));
+        else if (!isNew) extra.replaceChildren(h('span', { class: 'fld-l' }, 'だれが済んだか(タップで切り替え)'),
+          chips(st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: colorOf(m) })), new Set(st().members.filter((m) => ticked(it, m.id)).map((m) => m.id)), (set) => { for (const m of st().members) setTick(it, m.id, set.has(m.id)); }, { multi: true, allowNone: true }));
+        else extra.replaceChildren();
+      };
+      drawExtra();
+      body.append(h('form', { class: 'form tight', onsubmit: (e) => {
+        e.preventDefault();
+        const t = text.value.trim();
+        if (!t) { err.textContent = '内容を入れてください。'; return; }
+        const group = groupIn.value.trim() || d.group;
+        if (isNew) trip.put('c', { id: rid(10), text: t, group, scope: d.scope, who: d.scope === 'one' ? d.who : '', order: Date.now() });
+        else {
+          if (it.scope !== d.scope) Object.keys(st().ticks).filter((id) => id.startsWith(it.id + '_')).forEach((id) => trip.remove('x', id));
+          trip.put('c', Object.assign({}, it, { text: t, group, scope: d.scope, who: d.scope === 'one' ? d.who : '' }));
+        }
+        close();
+      } },
+        field('内容', text),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'グループ'), chips(groups.map((g) => ({ id: g, label: g })), d.group, (v) => { d.group = v; groupIn.value = ''; }), groupIn),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'チェックのしかた'),
+          chips([{ id: 'each', label: '各自でチェック' }, { id: 'one', label: 'みんなで1つ' }], d.scope, (v) => { d.scope = v; drawExtra(); }),
+          h('span', { class: 'fld-h' }, '「各自」は持ち物のように1人ずつ、「みんなで1つ」は予約のようにだれかが済ませればよいものに使います。')),
+        extra, err,
+        h('div', { class: 'sheet-f' },
+          isNew ? null : h('button', { type: 'button', class: 'btn danger', onclick: () => { const undo = removeCheck(it); close(); toast('削除しました', { undo }); } }, '削除'),
+          h('button', { type: 'submit', class: 'btn pri grow' }, isNew ? '追加する' : '保存する'))));
+    });
+  }
+  function autoChecks() {
+    const sug = suggestChecks(st());
+    if (!sug.length) { toast('いまの内容から足せる候補は、もう全部入っています'); return; }
+    const picked = new Set(sug.map((_, i) => i));
+    sheet('チェックリストを自動で作る', (body, close) => {
+      const count = h('button', { type: 'button', class: 'btn pri grow' });
+      const upd = () => { count.textContent = picked.size ? `えらんだ${picked.size}件を追加する` : '追加しないで閉じる'; };
+      const box = h('div', { class: 'auto' });
+      for (const g of [...new Set(sug.map((s) => s.group))]) {
+        box.append(h('h3', { class: 'auto-h' }, g));
+        sug.forEach((s, i) => {
+          if (s.group !== g) return;
+          const cb = h('input', { type: 'checkbox', checked: true });
+          cb.addEventListener('change', () => { if (cb.checked) picked.add(i); else picked.delete(i); upd(); });
+          box.append(h('label', { class: 'check auto-i' }, cb, h('span', {}, s.text, h('small', {}, s.scope === 'one' ? 'みんなで1つ' : '各自'))));
+        });
+      }
+      count.addEventListener('click', () => {
+        const made = [];
+        let n = 0;
+        sug.forEach((s, i) => { if (picked.has(i)) { const r = trip.put('c', { id: rid(10), text: s.text, group: s.group, scope: s.scope, who: '', order: Date.now() + (n++) }); made.push(r.id); } });
+        close();
+        if (made.length) toast(`${made.length}件を追加しました`, { undo: () => made.forEach((id) => trip.remove('c', id)) });
+      });
+      upd();
+      body.append(h('p', { class: 'lead' }, '旅行の期間・工程表・決まったことから、要りそうなものを出しました。いらないものはチェックを外してください。'),
+        h('div', { class: 'row tight' }, h('button', { type: 'button', class: 'btn sm', onclick: () => { box.querySelectorAll('input').forEach((c, i) => { c.checked = true; }); sug.forEach((_, i) => picked.add(i)); upd(); } }, 'すべてえらぶ'),
+          h('button', { type: 'button', class: 'btn sm', onclick: () => { box.querySelectorAll('input').forEach((c) => { c.checked = false; }); picked.clear(); upd(); } }, 'すべて外す')),
+        box, h('div', { class: 'sheet-f' }, count));
+    });
+  }
+  function tidyChecks() {
+    const all = st().checks, finished = all.filter((it) => { const p = progress(it); return p.total > 0 && p.done >= p.total; });
+    sheet('チェックリストを整理する', (body, close) => {
+      const wipe = (items, msg) => async () => {
+        close();
+        if (!items.length) { toast('消すものがありません'); return; }
+        if (!(await ask('まとめて消す', `${items.length}件を消します。`, '消す', true))) return;
+        const undos = items.map(removeCheck);
+        toast(msg, { undo: () => undos.forEach((u) => u()) });
+      };
+      body.append(h('div', { class: 'stack' },
+        h('button', { type: 'button', class: 'btn big', onclick: wipe(finished, '済んだものを消しました') }, `全員が済んだものを消す(${finished.length}件)`),
+        h('button', { type: 'button', class: 'btn big danger', onclick: wipe(all, 'すべて消しました') }, `すべて消す(${all.length}件)`)),
+        h('p', { class: 'fld-h' }, '1つずつ消すときは、項目の名前をタップして「削除」を押します。'));
+    });
+  }
+  function drawCheck() {
+    const groups = checkGroups(), ck = checkStats(), me = trip.me();
+    const row = (it) => {
+      const p = progress(it), mineOn = it.scope === 'one' ? ticked(it) : (me ? ticked(it, me.id) : false);
+      const sub = it.scope === 'one' ? (it.who && memberName(it.who) ? `担当: ${memberName(it.who)}` : 'みんなで1つ') : null;
+      return h('li', { class: 'ck' + (mineOn ? ' on' : '') },
+        h('button', { type: 'button', class: 'ckb', role: 'checkbox', 'aria-checked': String(mineOn), 'aria-label': `${it.text} ${mineOn ? '済み' : 'まだ'}`, onclick: () => {
+          if (it.scope !== 'one' && !me) { whoAmI(true); return; }
+          setTick(it, me ? me.id : 'all', !mineOn);
+        } }, mineOn ? icon('tick') : null),
+        h('button', { type: 'button', class: 'ck-t', onclick: () => editCheck(it) }, h('span', { class: 'ck-n' }, it.text), sub ? h('small', {}, sub) : null),
+        it.scope === 'one' ? null : h('button', { type: 'button', class: 'ck-p num' + (p.done >= p.total && p.total ? ' full' : ''), 'aria-label': `${p.total}人のうち${p.done}人が済み。くわしく見る`, onclick: () => editCheck(it) }, `${p.done}/${p.total}`));
+    };
+    const quick = (g) => {
+      const input = h('input', { type: 'text', maxlength: '60', placeholder: `「${g}」に追加`, autocomplete: 'off', enterkeyhint: 'done', 'aria-label': `${g}に追加する項目` });
+      // 続けて入れられるよう、入力らんはそのまま残す(キーボードを閉じさせない)
+      return h('form', { class: 'ck-add', onsubmit: (e) => { e.preventDefault(); if (addCheck(input.value, g)) { input.value = ''; input.focus(); } } }, input, h('button', { type: 'submit', class: 'btn' }, '追加'));
+    };
+    const meters = () => h('div', { class: 'meters' }, meter('自分の分', ck.mine), meter('みんなで1つ', ck.shared));
+    const cnt = (g) => `${g.items.filter((it) => { const p = progress(it); return p.total > 0 && p.done >= p.total; }).length}/${g.items.length}`;
+    // 入力の途中なら、画面を作り直さずに中身だけ差し替える
+    const act = document.activeElement;
+    if (act && act.closest && act.closest('.ck-add') && main.contains(act)) {
+      const secs = [...main.querySelectorAll('.ckg')];
+      if (secs.length === groups.length && secs.every((sec, i) => sec.dataset.g === groups[i].name)) {
+        secs.forEach((sec, i) => { sec.querySelector('.cklist').replaceChildren(...groups[i].items.map(row)); sec.querySelector('.cnt').textContent = cnt(groups[i]); });
+        const m = main.querySelector('.meters');
+        if (m) m.replaceWith(meters());
+        return;
+      }
+    }
+    const list = h('div', { class: 'list checks' },
+      st().checks.length ? meters() : null,
+      h('div', { class: 'row tight top' },
+        h('button', { type: 'button', class: 'btn pri grow', onclick: autoChecks }, '自動で作る'),
+        h('button', { type: 'button', class: 'btn grow', onclick: () => editCheck(null) }, '＋ 追加する'),
+        st().checks.length ? h('button', { type: 'button', class: 'btn', onclick: tidyChecks }, '整理') : null),
+      !st().checks.length ? h('p', { class: 'empty' }, '持ち物や、予約などのやることを並べておけます。「自動で作る」を押すと、旅行の期間や工程表の内容から候補を出します。') : null,
+      groups.map((g) => h('section', { class: 'ckg', data: { g: g.name } }, h('div', { class: 'sec-h' }, h('h2', {}, g.name), h('span', { class: 'num cnt' }, cnt(g))),
+        h('ul', { class: 'cklist' }, g.items.map(row)), quick(g.name))));
+    keepScroll(list);
   }
 
   trip.on(refresh);
-  drawHead(); drawNav(); drawMain(true);
+  drawHead(); drawNav(); drawMain();
   trip.start().then(() => {
     refresh();
     if (sessionStorage.getItem('ryoko.fresh') === reg.id) { sessionStorage.removeItem('ryoko.fresh'); if (reg.db !== 'local') shareSheet(true); else toast('この端末だけの旅行として作りました'); }
   }).catch((e) => { console.error(e); main.replaceChildren(h('p', { class: 'wait' }, 'この旅行を開けませんでした。一覧に戻って、もう一度ためしてください。')); });
-  return { el, trip, destroy() { dead = true; cancelAnimationFrame(raf); if (chart) chart.destroy(); trip.stop(); } };
+  return { el, trip, path: `t/${reg.id}/${tab}`, destroy() { dead = true; cancelAnimationFrame(raf); if (chart) chart.destroy(); trip.stop(); } };
 }
 
 /* ---------- 画面の切り替え ---------- */
 let current = null;
+/** アドレスに、共有先と旅行のIDを添えておく。ホーム画面に追加したときに、いっしょに持っていけるようにするため */
+function syncUrl(path) {
+  if (path == null) return;
+  const c = R.carryQuery();
+  const want = '#/' + path + (c ? '?' + c : '');
+  if (location.hash !== want) { try { history.replaceState(history.state, '', want); } catch (e) { /* noop */ } }
+}
 function route() {
   const raw = location.hash.replace(/^#\/?/, '');
   const qi = raw.indexOf('?');
@@ -630,6 +986,7 @@ function route() {
   const q = new URLSearchParams(qi < 0 ? '' : raw.slice(qi + 1));
   closeSheets();
   if (current && current.destroy) current.destroy();
+  const carried = q.get('k') ? R.applyCarry(q) : false;
   let scr;
   if (segs[0] === 'new') scr = newScreen();
   else if (segs[0] === 'join') scr = joinScreen(null, null);
@@ -638,10 +995,12 @@ function route() {
     const id = segs[1].toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 24);
     const reg = Reg.get(id);
     scr = reg ? tripScreen(reg, segs[2]) : joinScreen(id, q.get('db'));
-  } else scr = homeScreen();
+  } else { if (!q.get('k') && q.get('db')) R.applyCarry(q); scr = homeScreen(); }
   current = scr;
   app.replaceChildren(scr.el);
   window.scrollTo(0, 0);
+  syncUrl(scr.path);
+  if (carried && !Reg.all().length) toast('共有先と旅行の一覧を引き継ぎました', { long: true });
 }
 window.addEventListener('hashchange', route);
 R.screen = () => current;
@@ -652,6 +1011,8 @@ if (window.visualViewport) {
   const fit = () => document.documentElement.style.setProperty('--kb', Math.max(0, window.innerHeight - vv.height - vv.offsetTop) + 'px');
   vv.addEventListener('resize', fit); vv.addEventListener('scroll', fit);
 }
+// iPhone は「ホーム画面に追加」で今のアドレスをそのまま覚えさせたいので、アプリの設定ファイルは Android などにだけ渡す
+if (!isIOS) document.head.append(h('link', { rel: 'manifest', href: 'manifest.webmanifest' }));
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 
 if (!window.crypto || !crypto.subtle) app.replaceChildren(h('p', { class: 'wait' }, 'このブラウザでは開けません。https のページとして、新しめのブラウザで開いてください。'));
