@@ -1,0 +1,18 @@
+{
+  "rules": {
+    "trips": {
+      "$trip": {
+        "meta": {
+          ".read": true,
+          ".write": "!data.exists()"
+        },
+        "d": {
+          "$access": {
+            ".read": true,
+            ".write": true
+          }
+        }
+      }
+    }
+  }
+}
