@@ -401,10 +401,11 @@ function newScreen() {
     h('p', { class: 'fld-h' }, '日にちが未定なら、候補の期間を広めに入れておけます。あとで変えられます。'),
     field('合言葉(パスワード)', pw, 'この合言葉を知っている人だけが、中を見たり書いたりできます。忘れると開けなくなります。'),
     field('あなたの名前', me),
-    h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'しおりの色'), chips(R.PAPERS.map((p) => ({ id: p.id, label: p.label, swatch: true, color: p.cover, cls: 'paperchip' })), paper, (v) => { paper = v; })),
+    h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'しおりの色'), chips(R.PAPERS.map((p) => ({ id: p.id, label: p.label, swatch: true, color: p.cover, cls: 'paperchip' })), paper, (v) => { paper = v; setPaper(v); })),
     err, go,
     db ? null : h('p', { class: 'fld-h' }, '共有の準備がまだなので、この端末だけの旅行として作ります。準備ができたら、そのまま共有に切り替えられます。'));
-  return { el: h('div', { class: 'screen' }, cover('新しいしおりを作る', null, null, '#/'), h('main', { class: 'page' }, form)), path: 'new' };
+  setPaper(paper);
+  return { el: h('div', { class: 'screen' }, cover('新しいしおりを作る', null, null, '#/'), h('main', { class: 'page' }, form)), path: 'new', destroy() { clearTimeout(destTimer); setPaper(null); } };
 }
 
 /* ---------- 参加する ---------- */
