@@ -34,6 +34,9 @@ const ICONS = {
   rail: '<rect x="5.5" y="3.5" width="13" height="13" rx="3" stroke-width="2"/><path d="M5.5 10.5h13M9 20.5l1.4-4M15 20.5l-1.4-4" stroke-width="2" stroke-linecap="round"/><circle cx="9" cy="13.6" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13.6" r="1" fill="currentColor" stroke="none"/>',
   bus: '<rect x="4.5" y="4" width="15" height="13" rx="2.5" stroke-width="2"/><path d="M4.5 11h15M8 17v2.5M16 17v2.5" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="16" cy="14" r="1" fill="currentColor" stroke="none"/>',
   ship: '<path d="M3.5 14.5h17l-2.2 5H5.7zM7 14.5V9.5h10v5M12 9.5V4.5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>',
+  book: '<path d="M5 4.5h11a3 3 0 013 3V20H8a3 3 0 01-3-3z" stroke-width="2" stroke-linejoin="round"/><path d="M5 17a3 3 0 013-3h11M9 8.5h6" stroke-width="2" stroke-linecap="round"/>',
+  photo: '<rect x="3.5" y="5" width="17" height="14" rx="2.5" stroke-width="2"/><circle cx="8.6" cy="10" r="1.6" stroke-width="1.8"/><path d="M4.5 17l4.8-4.6 3.4 3.1 2.6-2.4 4.3 3.9" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>',
+  camera: '<path d="M4 8.5a2 2 0 012-2h1.6l1.2-1.8h6.4l1.2 1.8H18a2 2 0 012 2v8.5a2 2 0 01-2 2H6a2 2 0 01-2-2z" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="12.6" r="3.3" stroke-width="2"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -138,6 +141,99 @@ function cover(title, sub, right, backHref) {
     right || null);
 }
 
+/* ---------- しおりの色 ---------- */
+/** しおりの紙の色を画面全体に伝える(下から出るシートにも効くように、いちばん外側に付ける) */
+function setPaper(id) {
+  const root = document.documentElement;
+  if (id) root.dataset.paper = R.paperOf(id).id; else delete root.dataset.paper;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) { const c = getComputedStyle(root).getPropertyValue('--cover').trim(); if (c) meta.setAttribute('content', c); }
+}
+
+/* ---------- 表紙の写真 ---------- */
+/** 表紙の写真を img にして返す(なければ null)。getOwn は、自分で登録した写真のURLを返す関数 */
+function coverImg(cv, pos, getOwn) {
+  if (!cv || typeof cv !== 'object') return null;
+  const im = h('img', { class: 'cv-img', alt: '', decoding: 'async' });
+  im.style.objectPosition = `50% ${pos == null ? 50 : pos}%`;
+  im.addEventListener('error', () => im.classList.add('miss'));
+  if (cv.k === 'wiki') {
+    const u = R.wikiImg(cv.url) || R.wikiImg(cv.tw);
+    if (!u) return null;
+    im.referrerPolicy = 'no-referrer'; im.src = u;
+  } else if (cv.k === 'own' && cv.id && getOwn) {
+    im.classList.add('miss');
+    // ほかの人が登録した写真は、届くまで少しかかることがある。何度か見にいく
+    const tryOwn = (n) => Promise.resolve(getOwn(cv.id)).then((u) => { if (u) { im.src = u; im.classList.remove('miss'); } else if (n > 0) setTimeout(() => tryOwn(n - 1), 6000); });
+    tryOwn(4);
+  } else return null;
+  return im;
+}
+/** 一覧(ホーム)に出す表紙。端末に控えてある情報だけで作る */
+function shelfCover(t) {
+  const cv = String(t.cv || '');
+  if (cv.startsWith('wiki:')) return coverImg({ k: 'wiki', url: cv.slice(5) }, t.pos);
+  if (cv.startsWith('own:')) return coverImg({ k: 'own', id: cv.slice(4) }, t.pos, (id) => R.localBlobUrl(t.id, id));
+  return null;
+}
+function bookCard(t) {
+  const im = shelfCover(t), today = Math.floor(nowMin() / DAY);
+  let chip = '';
+  if (t.start) { const a = dateToDay(t.start), z = dateToDay(t.end || t.start); chip = today < a ? `あと${a - today}日` : today <= z ? '旅行中' : 'おもいで'; }
+  return h('li', {}, h('a', { class: 'bk paper-' + R.paperOf(t.paper).id + (im ? ' has-ph' : ''), href: '#/t/' + t.id },
+    h('span', { class: 'bk-ph', 'aria-hidden': 'true' }, im),
+    h('span', { class: 'bk-t' }, h('b', {}, t.name || '(名前なし)'), h('span', { class: 'num dates' }, tripDates(t.start, t.end)), t.db === 'local' ? h('span', { class: 'tag' }, 'この端末だけ') : null),
+    chip ? h('span', { class: 'bk-chip' }, chip) : null));
+}
+/** 地名から写真の候補を出して、1枚えらぶ部品 */
+function placePicker(opt) {
+  let seq = 0, list = [], picked = null;
+  const msg = h('p', { class: 'fld-h pk-msg', role: 'status' });
+  const strip = h('div', { class: 'pk-strip', role: 'group', 'aria-label': '写真の候補' });
+  const el = h('div', { class: 'pk' }, strip, msg);
+  const draw = () => {
+    strip.hidden = !list.length;
+    strip.replaceChildren(...list.map((c, i) => {
+      const im = h('img', { alt: '', loading: 'lazy', decoding: 'async' });
+      im.referrerPolicy = 'no-referrer'; im.src = c.tw;
+      return h('button', { type: 'button', class: 'pk-i' + (picked === c ? ' on' : ''), 'aria-pressed': String(picked === c), 'aria-label': `候補${i + 1}${c.artist ? ' 撮影 ' + c.artist : ''}`, onclick: () => { picked = picked === c ? null : c; draw(); opt.onPick(picked); } }, im);
+    }));
+  };
+  draw();
+  return {
+    el,
+    value: () => picked,
+    unpick() { if (picked) { picked = null; draw(); } },
+    clear() { ++seq; list = []; picked = null; draw(); msg.textContent = ''; },
+    async search(q) {
+      const my = ++seq;
+      q = String(q || '').trim();
+      if (!q) { list = []; picked = null; draw(); msg.textContent = ''; opt.onPick(null); return; }
+      msg.textContent = '写真をさがしています…';
+      let r;
+      try { r = await R.places.search(q); }
+      catch (e) { if (my !== seq) return; list = []; picked = null; draw(); msg.textContent = '写真をさがせませんでした。電波を確かめて、もう一度ためしてください。'; opt.onPick(null); return; }
+      if (my !== seq) return;
+      list = r; picked = opt.auto && r.length ? r[0] : null; draw();
+      msg.textContent = r.length ? 'ウィキメディア・コモンズの写真です。使うときは、撮った人の名前とライセンスを表紙に出します。' : `「${q}」の写真は見つかりませんでした。地名を変えるか、自分の写真を登録してください。`;
+      opt.onPick(picked);
+    },
+  };
+}
+/** スタンプに入れる日付の文字 */
+function stampText(start, end) {
+  const a = dateToDay(start), z = dateToDay(end || start), p = dayParts(a), q = dayParts(z);
+  return { a: a === z ? `${p.m}.${p.d}` : `${p.m}.${p.d}-${q.m}.${q.d}`, b: a === z ? '日帰り' : `${z - a}泊${z - a + 1}日`, y: String(p.y) };
+}
+const localStamp = (ms) => { const d = new Date(ms || Date.now()); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const safeName = (s) => String(s || 'Ryoko').replace(/[\\/:*?"<>|\n\r\t]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || 'Ryoko';
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = h('a', { href: url, download: name, style: { display: 'none' } });
+  document.body.append(a); a.click();
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 60000);
+}
+
 /* ---------- チケット(飛行機・新幹線など) ---------- */
 const TK_KINDS = [
   { id: 'air', label: '飛行機', icon: 'air', no: '便名', noPh: '例: JAL907', from: '出発する空港', to: '着く空港', seatPh: '例: 23A・23B', dep: '出発', arr: '到着' },
@@ -237,19 +333,17 @@ function homeScreen() {
   const db = R.defaultDb();
   const link = transferLink();
   const el = h('div', { class: 'screen home' },
-    h('header', { class: 'cover cover-home' }, h('h1', { class: 'wordmark' }, 'Ryoko'), h('p', { class: 'tagline' }, '旅行ごとに、みんなの予定と決まったことをひとつに。')),
+    h('header', { class: 'cover cover-home' }, h('p', { class: 'home-k' }, 'みんなで作る 旅のしおり'), h('h1', { class: 'wordmark' }, 'Ryoko'), h('p', { class: 'tagline' }, '予定も、きっぷも、思い出の写真も。ひとつのしおりにまとめます。')),
     h('main', { class: 'page' },
       trips.length
-        ? h('section', {}, h('h2', { class: 'sec' }, 'この端末にある旅行'),
-          h('ul', { class: 'triplist' }, trips.map((t) => h('li', {}, h('a', { href: '#/t/' + t.id },
-            h('b', {}, t.name || '(名前なし)'), h('span', { class: 'num dates' }, tripDates(t.start, t.end)),
-            t.db === 'local' ? h('span', { class: 'tag' }, 'この端末だけ') : null, h('span', { class: 'chev', 'aria-hidden': 'true' }, '›'))))))
+        ? h('section', {}, h('h2', { class: 'sec' }, 'この端末にあるしおり'),
+          h('ul', { class: 'triplist shelf' }, trips.map(bookCard)))
         : (known.length ? null : demoChart()),
       known.length ? h('section', {}, h('h2', { class: 'sec' }, '合言葉を入れると開ける旅行'),
         h('ul', { class: 'triplist' }, known.map((id, i) => h('li', { class: 'known' }, h('a', { href: '#/t/' + id }, h('b', {}, `引き継いだ旅行${known.length > 1 ? ' ' + (i + 1) : ''}`), h('span', { class: 'dates' }, '合言葉を入れて開く'), h('span', { class: 'chev', 'aria-hidden': 'true' }, '›')),
           h('button', { type: 'button', class: 'x', 'aria-label': 'この一覧から消す', onclick: () => { Known.remove(id); route(); } }, '×'))))) : null,
       h('div', { class: 'actions' },
-        h('a', { class: 'btn pri big', href: '#/new' }, '旅行の枠を作る'),
+        h('a', { class: 'btn pri big', href: '#/new' }, '新しいしおり(旅行の枠)を作る'),
         h('a', { class: 'btn big', href: '#/join' }, '招待された旅行に参加する')),
       db ? null : h('div', { class: 'note' },
         isStandalone() ? h('b', {}, 'ホーム画面のアプリは、ブラウザとは保存場所が別です。') : h('b', {}, 'みんなで共有するには、最初に一度だけ準備がいります。'),
@@ -275,6 +369,13 @@ function newScreen() {
   const err = h('p', { class: 'err', role: 'alert' });
   const go = h('button', { type: 'submit', class: 'btn pri big' }, '枠を作る');
   start.addEventListener('change', () => { if (!end.value || end.value < start.value) end.value = start.value; end.min = start.value; });
+  // 行き先を入れると、表紙に使う写真の候補を出す。旅行の名前に地名があれば、先に入れておく
+  const dest = h('input', { type: 'text', maxlength: '30', placeholder: '例: 沖縄、箱根、ハワイ', autocomplete: 'off', enterkeyhint: 'next', 'aria-label': '行き先' });
+  let paper = R.PAPERS[Math.floor(Math.random() * R.PAPERS.length)].id, destTouched = false, destTimer = 0;
+  const pk = placePicker({ auto: true, onPick: () => {} });
+  const lookUp = () => { clearTimeout(destTimer); destTimer = setTimeout(() => pk.search(dest.value), 700); };
+  dest.addEventListener('input', () => { destTouched = true; lookUp(); });
+  name.addEventListener('input', () => { if (destTouched) return; const g = R.places.guess(name.value); if (g !== dest.value) { dest.value = g; lookUp(); } });
   const form = h('form', { class: 'form', onsubmit: async (e) => {
     e.preventDefault(); err.textContent = '';
     const v = { name: name.value.trim(), start: start.value, end: end.value, password: pw.value, myName: me.value.trim() };
@@ -283,21 +384,27 @@ function newScreen() {
     if (dateToDay(v.end) - dateToDay(v.start) > 120) { err.textContent = '期間は120日までにしてください。'; return; }
     if (pw.value.trim().length < 4) { err.textContent = '合言葉は4文字以上にしてください。'; return; }
     go.disabled = true; go.textContent = '作っています…';
+    clearTimeout(destTimer);
     try {
-      const reg = await R.createTrip(Object.assign({ db: db || 'local' }, v));
+      const extra = { dest: dest.value.trim(), paper };
+      if (extra.dest && pk.value()) extra.cover = await R.places.resolve(pk.value());
+      const reg = await R.createTrip(Object.assign({ db: db || 'local', extra }, v));
       LS.set('ryoko.myname', v.myName);
       sessionStorage.setItem('ryoko.fresh', reg.id);
       location.hash = '#/t/' + reg.id + '/chart';
     } catch (ex) { err.textContent = errText(ex); go.disabled = false; go.textContent = '枠を作る'; }
   } },
     field('旅行の名前', name),
+    h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '行き先(入れなくてもよい)'), dest, pk.el,
+      h('span', { class: 'fld-h' }, '行き先を入れると、表紙に入れる写真の候補が出ます。写真はあとで変えたり、自分の写真にしたりできます。')),
     h('div', { class: 'row2' }, field('始まる日', start), field('終わる日', end)),
     h('p', { class: 'fld-h' }, '日にちが未定なら、候補の期間を広めに入れておけます。あとで変えられます。'),
     field('合言葉(パスワード)', pw, 'この合言葉を知っている人だけが、中を見たり書いたりできます。忘れると開けなくなります。'),
     field('あなたの名前', me),
+    h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'しおりの色'), chips(R.PAPERS.map((p) => ({ id: p.id, label: p.label, swatch: true, color: p.cover, cls: 'paperchip' })), paper, (v) => { paper = v; })),
     err, go,
     db ? null : h('p', { class: 'fld-h' }, '共有の準備がまだなので、この端末だけの旅行として作ります。準備ができたら、そのまま共有に切り替えられます。'));
-  return { el: h('div', { class: 'screen' }, cover('旅行の枠を作る', null, null, '#/'), h('main', { class: 'page' }, form)), path: 'new' };
+  return { el: h('div', { class: 'screen' }, cover('新しいしおりを作る', null, null, '#/'), h('main', { class: 'page' }, form)), path: 'new' };
 }
 
 /* ---------- 参加する ---------- */
@@ -401,7 +508,7 @@ function setupScreen() {
 }
 
 /* ---------- 旅行の画面 ---------- */
-const TABS = ['sum', 'chart', 'tickets', 'check', 'members'];
+const TABS = ['sum', 'chart', 'tickets', 'check', 'photos', 'members'];
 function tripScreen(reg, tabArg) {
   reg.opened = Date.now(); Reg.save(reg);
   const trip = new R.Trip(reg);
@@ -409,9 +516,20 @@ function tripScreen(reg, tabArg) {
   if (!TABS.includes(tab)) tab = 'sum';
   let chart = null, raf = 0, dead = false, asked = false;
   const head = h('header', { class: 'cover cover-trip' });
+  // 表紙の写真は、画面を描き直すたびに読みこみ直さないよう、置き場所ごとに1つずつ持っておく
+  const coverSlots = {};
+  const coverFor = (slot) => {
+    const info = st().info, cv = info && info.cover, key = cv ? R.coverKey(cv) + '|' + (info.pos == null ? 50 : info.pos) : '';
+    const c = coverSlots[slot] || (coverSlots[slot] = { key: null, im: null });
+    if (c.key !== key) { c.key = key; c.im = key ? coverImg(cv, info.pos, (id) => trip.blobUrl(id)) : null; }
+    return c.im;
+  };
+  // 写真をえらぶ入力は、画面を描き直しても消えない所に1つだけ置く
+  const photoFile = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, 'aria-hidden': 'true', tabindex: '-1' });
+  photoFile.addEventListener('change', () => { const fs = [...photoFile.files]; photoFile.value = ''; addPhotos(fs); });
   const main = h('main', { class: 'tmain' });
   const nav = h('nav', { class: 'tnav', 'aria-label': '画面の切り替え' });
-  const el = h('div', { class: 'screen trip' }, head, main, nav);
+  const el = h('div', { class: 'screen trip' }, head, main, nav, photoFile);
   const st = () => trip.state;
   const memberName = (id) => { if (id === 'all') return 'みんな'; const m = st().members.find((x) => x.id === id); return m ? m.name : ''; };
   const whoItems = () => [{ id: 'all', label: 'みんな' }].concat(st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: colorOf(m) })));
@@ -425,16 +543,19 @@ function tripScreen(reg, tabArg) {
     drawNav(); main.replaceChildren(); drawMain();
   }
   function drawHead() {
-    const info = st().info, s = trip.status();
-    head.replaceChildren(
-      h('a', { class: 'cover-back', href: '#/', 'aria-label': '旅行の一覧へ' }, icon('back')),
+    const info = st().info, s = trip.status(), im = coverFor('head');
+    if (!dead) setPaper(info ? info.paper : reg.paper);
+    head.classList.toggle('has-ph', !!im);
+    head.replaceChildren(...[
+      im ? h('span', { class: 'cover-ph', 'aria-hidden': 'true' }, im) : null,
+      h('a', { class: 'cover-back', href: '#/', 'aria-label': 'しおりの一覧へ' }, icon('back')),
       h('div', { class: 'cover-t' }, h('h1', {}, info ? info.name : (reg.name || '旅行')),
         h('p', { class: 'cover-s num' }, info ? `${tripDates(info.start, info.end)}　${st().members.length}人` : '')),
-      h('span', { class: 'sync sync-' + s.code, role: 'status' }, s.text));
+      h('span', { class: 'sync sync-' + s.code, role: 'status' }, s.text)].filter(Boolean));
   }
   function drawNav() {
     const b = (id, label, ic) => h('button', { type: 'button', class: tab === id ? 'on' : '', 'aria-current': tab === id ? 'page' : null, onclick: () => go(id) }, icon(ic), h('span', {}, label));
-    nav.replaceChildren(b('sum', 'まとめ', 'sum'), b('chart', '工程表', 'bars'), b('tickets', 'チケット', 'ticket'), b('check', 'チェック', 'check'), b('members', 'メンバー', 'people'));
+    nav.replaceChildren(b('sum', 'しおり', 'book'), b('chart', '工程表', 'bars'), b('tickets', 'チケット', 'ticket'), b('check', 'チェック', 'check'), b('photos', '写真', 'photo'), b('members', 'メンバー', 'people'));
   }
   function drawMain() {
     if (!trip.ready) { main.replaceChildren(h('p', { class: 'wait' }, '読みこんでいます…')); return; }
@@ -452,6 +573,7 @@ function tripScreen(reg, tabArg) {
     } else if (tab === 'sum') drawSum();
     else if (tab === 'check') drawCheck();
     else if (tab === 'tickets') drawTickets();
+    else if (tab === 'photos') drawPhotos();
     else drawMembers();
   }
   function refresh() { if (dead) return; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { if (dead) return; drawHead(); drawMain(); whoAmI(); }); }
@@ -657,7 +779,7 @@ function tripScreen(reg, tabArg) {
   }
   function exportText() {
     const info = st().info, L = [];
-    L.push(`【${info.name}】${tripDates(info.start, info.end)}`);
+    L.push(`【${info.name}】${tripDates(info.start, info.end)}${info.dest ? ' 行き先: ' + info.dest : ''}`);
     const dec = st().decisions.filter((k) => k.status !== 'open'), open = st().decisions.filter((k) => k.status === 'open');
     if (dec.length) { L.push('', '■決まったこと'); for (const k of dec) L.push(`・${k.topic ? '[' + k.topic + '] ' : ''}${k.title}${k.body ? '\n　' + k.body.replace(/\n/g, '\n　') : ''}`); }
     if (open.length) { L.push('', '■検討中'); for (const k of open) L.push(`・${k.topic ? '[' + k.topic + '] ' : ''}${k.title}`); }
@@ -740,9 +862,10 @@ function tripScreen(reg, tabArg) {
           h('button', { type: 'button', class: 'btn pri big', onclick: () => shareSheet(false) }, '招待リンクを出す')),
 
       h('h2', { class: 'sec' }, 'この旅行'),
-      h('dl', { class: 'kv' }, h('dt', {}, '名前'), h('dd', {}, info.name), h('dt', {}, '期間'), h('dd', { class: 'num' }, tripDates(info.start, info.end))),
+      h('dl', { class: 'kv' }, h('dt', {}, '名前'), h('dd', {}, info.name), h('dt', {}, '期間'), h('dd', { class: 'num' }, tripDates(info.start, info.end)), info.dest ? [h('dt', {}, '行き先'), h('dd', {}, info.dest)] : null),
       h('div', { class: 'stack' },
         h('button', { type: 'button', class: 'btn big', onclick: editInfo }, '名前と期間を変える'),
+        h('button', { type: 'button', class: 'btn big', onclick: coverSheet }, '表紙の写真・行き先・色を変える'),
         h('button', { type: 'button', class: 'btn big', onclick: async () => { toast((await copyText(exportText())) ? '文章にしてコピーしました。LINEなどに貼れます' : 'コピーできませんでした'); } }, '全部を文章にしてコピー(LINE用)'),
         trip.me() ? h('button', { type: 'button', class: 'btn big', onclick: () => whoAmI(true) }, '自分を選び直す') : null,
         h('button', { type: 'button', class: 'btn big danger', onclick: async () => {
@@ -809,7 +932,7 @@ function tripScreen(reg, tabArg) {
     const plans = nextPlans(4);
     const groups = TOPICS.map((t) => ({ t, items: done.filter((k) => (k.topic || 'その他') === t) })).filter((g) => g.items.length);
     const list = h('div', { class: 'list dash' },
-      h('section', { class: 'hero' }, hero, h('p', { class: 'hero-d num' }, tripDates(info.start, info.end))),
+      hyoshi(hero),
       h('div', { class: 'stats' },
         stat(String(done.length), '決まったこと', jump('.sec-done')),
         stat(String(open.length), '検討中', jump('.sec-open')),
@@ -835,12 +958,286 @@ function tripScreen(reg, tabArg) {
         h('div', { class: 'sec-h' }, h('h2', {}, 'チケット'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('tickets') }, 'チケットを開く')),
         nextTickets(2).length ? nextTickets(2).map((t) => ticketCard(t, true)) : h('p', { class: 'empty' }, st().tickets.length ? 'このあと使うチケットはありません。' : '飛行機や新幹線の便名・座席・予約番号をまとめておけます。')),
 
+      st().photos.length ? h('section', {},
+        h('div', { class: 'sec-h' }, h('h2', {}, '写真'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('photos') }, '写真を開く')),
+        h('div', { class: 'ph-strip' }, st().photos.slice(-6).reverse().map((x) => h('button', { type: 'button', class: 'ph', 'aria-label': x.cap ? `写真 ${x.cap}` : '写真', onclick: () => go('photos') }, thumbOf(x))))) : null,
+
       h('section', {},
         h('div', { class: 'sec-h' }, h('h2', {}, 'チェックリスト'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('check') }, 'チェックを開く')),
         ck.total ? h('div', { class: 'meters' }, meter('自分の分', ck.mine), meter('みんなで1つ', ck.shared))
           : h('p', { class: 'empty' }, '持ち物や予約の確認を、旅行の内容から自動で作れます。')));
     keepScroll(list);
   }
+  /** しおりの表紙: 写真、名前、日付のスタンプ、出発までの日数、メンバー */
+  function hyoshi(hero) {
+    const info = st().info, im = coverFor('hero'), cv = info.cover, sp = stampText(info.start, info.end);
+    const credit = im && cv && cv.k === 'wiki' && R.wikiPage(cv.page)
+      ? h('p', { class: 'hy-credit' }, '写真: ', h('a', { href: R.wikiPage(cv.page), target: '_blank', rel: 'noopener noreferrer' }, `${cv.artist || 'ウィキメディア・コモンズ'}${cv.lic ? '(' + cv.lic + ')' : ''}`)) : null;
+    return h('section', { class: 'hyoshi' + (im ? ' has-ph' : '') },
+      h('div', { class: 'hy-ph' }, im,
+        h('i', { class: 'tape t1', 'aria-hidden': 'true' }), h('i', { class: 'tape t2', 'aria-hidden': 'true' }),
+        h('button', { type: 'button', class: 'hy-edit', onclick: coverSheet }, icon('camera'), h('span', {}, im ? '表紙を変える' : '表紙に写真を入れる'))),
+      h('div', { class: 'hy-t' },
+        h('div', { class: 'hy-tt' }, h('p', { class: 'hy-k' }, info.dest ? `${info.dest}への旅` : '旅のしおり'), h('h2', { class: 'hy-name' }, info.name)),
+        h('div', { class: 'stamp', role: 'img', 'aria-label': `${tripDates(info.start, info.end)} ${sp.b}` }, h('small', {}, sp.y), h('b', { class: 'num' }, sp.a), h('small', {}, sp.b))),
+      hero,
+      st().members.length ? h('ul', { class: 'hy-mem', 'aria-label': 'メンバー' }, st().members.map((m) => h('li', {}, h('i', { class: 'dot', style: { background: colorOf(m) } }), m.name))) : null,
+      credit);
+  }
+  /** 表紙の写真・行き先・しおりの色を決める */
+  function coverSheet() {
+    const info = st().info;
+    let pos = info.pos == null ? 50 : info.pos, paper = R.paperOf(info.paper).id;
+    let own = null, cand = null, removed = false;   // own: 自分の写真 / cand: さがした写真 / removed: はずす
+    const dest = h('input', { type: 'text', maxlength: '30', placeholder: '例: 沖縄、箱根、ハワイ', value: info.dest || R.places.guess(info.name), autocomplete: 'off', enterkeyhint: 'search', 'aria-label': '行き先' });
+    const prev = h('div', { class: 'cv-prev' });
+    const file = h('input', { type: 'file', accept: 'image/*', hidden: true });
+    const err = h('p', { class: 'err', role: 'alert' });
+    sheet('表紙と背景', (body, close) => {
+      const drawPrev = () => {
+        let im = null;
+        if (own) { im = h('img', { class: 'cv-img', alt: '' }); im.src = own.url; }
+        else if (cand) { im = h('img', { class: 'cv-img', alt: '' }); im.referrerPolicy = 'no-referrer'; im.src = cand.tw; }
+        else if (!removed) im = coverImg(info.cover, pos, (id) => trip.blobUrl(id));
+        if (im) im.style.objectPosition = `50% ${pos}%`;
+        prev.className = 'cv-prev paper-' + paper + (im ? ' has-ph' : '');
+        prev.replaceChildren(im || h('span', {}, '写真なし(しおりの色だけ)'));
+        off.hidden = !im;
+      };
+      const pk = placePicker({ auto: false, onPick: (c) => { cand = c; if (c) { own = null; removed = false; } drawPrev(); } });
+      const off = h('button', { type: 'button', class: 'btn', onclick: () => { own = null; cand = null; removed = true; pk.unpick(); drawPrev(); } }, '写真をはずす');
+      const find = () => { if (dest.value.trim()) pk.search(dest.value); else dest.focus(); };
+      dest.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); dest.blur(); find(); } });
+      file.addEventListener('change', async () => {
+        const f = file.files[0]; file.value = '';
+        if (!f) return;
+        try {
+          const [x] = await R.shrink(f, [{ max: 1600, q: 0.8 }]);
+          if (own) URL.revokeObjectURL(own.url);
+          own = { blob: x.blob, w: x.w, h: x.h, url: URL.createObjectURL(x.blob) }; cand = null; removed = false; pk.unpick(); drawPrev();
+        } catch (e) { toast('この写真は読みこめませんでした'); }
+      });
+      const saveBtn = h('button', { type: 'button', class: 'btn pri grow', onclick: async () => {
+        err.textContent = ''; saveBtn.disabled = true; saveBtn.textContent = '保存しています…';
+        try {
+          const old = info.cover;
+          let next = old || null;
+          if (own) { const id = 'c' + rid(10); await trip.putBlob(id, own.blob); next = { k: 'own', id, w: own.w, h: own.h }; }
+          else if (cand) next = await R.places.resolve(cand);
+          else if (removed) next = null;
+          trip.put('info', Object.assign({}, st().info, { dest: dest.value.trim(), cover: next, pos, paper }));
+          if (old && old.k === 'own' && (!next || next.id !== old.id)) trip.delBlob(old.id);
+          close();
+        } catch (e) { err.textContent = e && e.name === 'QuotaExceededError' ? 'この端末の保存場所がいっぱいで、写真を入れられませんでした。' : '保存できませんでした。もう一度ためしてください。'; saveBtn.disabled = false; saveBtn.textContent = '保存する'; }
+      } }, '保存する');
+      body.append(
+        prev,
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '行き先の写真をさがす'),
+          h('div', { class: 'row tight nowrap' }, dest, h('button', { type: 'button', class: 'btn', onclick: find }, 'さがす')), pk.el),
+        h('div', { class: 'row tight' }, h('button', { type: 'button', class: 'btn grow', onclick: () => file.click() }, icon('camera'), '自分の写真を使う'), off), file,
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '写真の見せる位置'), chips([{ id: 15, label: '上のほう' }, { id: 50, label: 'まん中' }, { id: 85, label: '下のほう' }], [15, 50, 85].includes(pos) ? pos : 50, (v) => { pos = v; drawPrev(); })),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'しおりの色'), chips(R.PAPERS.map((p) => ({ id: p.id, label: p.label, swatch: true, color: p.cover, cls: 'paperchip' })), paper, (v) => { paper = v; drawPrev(); })),
+        h('p', { class: 'fld-h' }, '表紙の写真と色は、メンバー全員のしおりに出ます。'),
+        err, h('div', { class: 'sheet-f' }, saveBtn));
+      drawPrev();
+    }, { onClose: () => { if (own) URL.revokeObjectURL(own.url); } });
+  }
+
+  /* --- 写真(アルバム)と思い出のPDF --- */
+  const thumbEls = new Map();
+  let adding = null, waitTimer = 0;
+  function thumbOf(p) {
+    let im = thumbEls.get(p.id);
+    if (!im) { im = h('img', { alt: '', decoding: 'async' }); thumbEls.set(p.id, im); }
+    im.alt = p.cap || '写真';
+    if (!im.dataset.ok && !im.dataset.busy) {
+      im.dataset.busy = '1';
+      trip.blobUrl('q' + p.id).then((u) => {
+        delete im.dataset.busy;
+        if (u) { im.src = u; im.dataset.ok = '1'; im.classList.remove('wait'); return; }
+        // ほかの人が送っている途中かもしれないので、少し待ってからもう一度見にいく
+        im.classList.add('wait');
+        if (!waitTimer && !dead) waitTimer = setTimeout(() => { waitTimer = 0; if (tab === 'photos' || tab === 'sum') refresh(); }, 6500);
+      });
+    }
+    return im;
+  }
+  async function addPhotos(files) {
+    const list = files.filter((f) => /^image\//.test(f.type) || /\.(jpe?g|png|heic|heif|webp)$/i.test(f.name));
+    if (!list.length || adding) return;
+    const room = 300 - st().photos.length;
+    if (room <= 0) { toast('写真は300枚までです'); return; }
+    const todo = list.slice(0, Math.min(room, 40));
+    let failed = 0, ok = 0, full = false;
+    adding = { done: 0, total: todo.length }; refresh();
+    for (const f of todo) {
+      try {
+        const [big, small] = await R.shrink(f, [{ max: 1400, q: 0.8 }, { max: 360, q: 0.72 }]);
+        const id = rid(10), t = (await R.exifDate(f)) || localStamp(f.lastModified);
+        await trip.putBlob('q' + id, small.blob);
+        await trip.putBlob('p' + id, big.blob);
+        trip.put('f', { id, w: big.w, h: big.h, t, cap: '', made: Date.now() });
+        ok++;
+      } catch (e) { failed++; if (e && e.name === 'QuotaExceededError') { full = true; break; } }
+      adding.done++; refresh();
+    }
+    adding = null; refresh();
+    if (full) toast('この端末の保存場所がいっぱいで、途中で止まりました', { long: true });
+    else if (failed) toast(`${ok}枚を登録しました。${failed}枚は読みこめませんでした`, { long: true });
+    else toast(list.length > todo.length ? `${ok}枚を登録しました(一度に入れられるのは40枚までです)` : `${ok}枚を登録しました`, { long: list.length > todo.length });
+  }
+  async function removePhoto(p) {
+    const [big, small] = await Promise.all([trip.getBlob('p' + p.id), trip.getBlob('q' + p.id)]);
+    trip.remove('f', p.id); thumbEls.delete(p.id);
+    await trip.delBlob('p' + p.id); await trip.delBlob('q' + p.id);
+    toast('写真を削除しました', { undo: async () => { if (small) await trip.putBlob('q' + p.id, small); if (big) await trip.putBlob('p' + p.id, big); trip.put('f', p); } });
+  }
+  function viewPhoto(p) {
+    const im = h('img', { alt: p.cap || '写真' });
+    trip.blobUrl('q' + p.id).then((u) => { if (u && !im.src) im.src = u; });
+    trip.blobUrl('p' + p.id).then((u) => { if (u) im.src = u; });
+    const cap = h('input', { type: 'text', maxlength: '30', placeholder: '例: 美ら海水族館にて', value: p.cap || '', autocomplete: 'off', enterkeyhint: 'done' });
+    const day = h('input', { type: 'date', value: p.t ? String(p.t).slice(0, 10) : '' });
+    sheet('写真', (body, close) => {
+      body.append(h('form', { class: 'form tight', onsubmit: (e) => {
+        e.preventDefault();
+        const keep = p.t && String(p.t).slice(0, 10) === day.value ? p.t : day.value;
+        trip.put('f', Object.assign({}, p, { cap: cap.value.trim(), t: keep || '' }));
+        close();
+      } },
+        h('div', { class: 'pv' }, im),
+        field('ひとこと(入れなくてもよい)', cap, 'PDFにするとき、写真の下に入ります。'),
+        field('撮った日', day),
+        h('button', { type: 'button', class: 'btn', onclick: async (e) => {
+          e.target.disabled = true;
+          const b = await trip.getBlob('p' + p.id);
+          if (!b) { toast('写真をまだ読みこめていません'); e.target.disabled = false; return; }
+          const id = 'c' + rid(10), old = st().info.cover;
+          try { await trip.putBlob(id, b); } catch (ex) { toast('表紙にできませんでした'); e.target.disabled = false; return; }
+          trip.put('info', Object.assign({}, st().info, { cover: { k: 'own', id, w: p.w, h: p.h }, pos: 50 }));
+          if (old && old.k === 'own') trip.delBlob(old.id);
+          close(); toast('表紙にしました');
+        } }, 'この写真を表紙にする'),
+        p.by ? h('p', { class: 'fine' }, `登録した人: ${p.by}　${fmtStamp(p.at)}`) : null,
+        h('div', { class: 'sheet-f' },
+          h('button', { type: 'button', class: 'btn danger', onclick: () => { close(); removePhoto(p); } }, '削除'),
+          h('button', { type: 'submit', class: 'btn pri grow' }, '保存する'))));
+    });
+  }
+  /** 思い出のページに入れる、日ごとの行程 */
+  function dayLines() {
+    const info = st().info, d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start), out = [];
+    const all = st().bars.filter((b) => b.cat !== 'ng' && memberName(b.who)).map((b) => Object.assign({ b }, barRange(b)));
+    for (let d = d0; d <= d1 && out.length < 7; d++) {
+      const names = [];
+      for (const x of all.filter((v) => Math.floor(v.sm / DAY) === d).sort((a, b) => (a.b.allDay ? 1 : 0) - (b.b.allDay ? 1 : 0) || a.sm - b.sm)) {
+        const t = x.b.title || catOf(x.b.cat).label;
+        if (!names.includes(t)) names.push(t);
+      }
+      if (names.length) out.push({ label: `${d - d0 + 1}日目 ${fmtDay(d)}`, text: names.join(' → ') });
+    }
+    return out;
+  }
+  function memorySheet() {
+    const info = st().info, photos = st().photos, MAX = 24;
+    if (!photos.length) { toast('先に写真を登録してください'); return; }
+    let picked = new Set(photos.slice(0, MAX).map((p) => p.id));
+    const days = dayLines(), urls = [];
+    const note = h('input', { type: 'text', maxlength: '40', placeholder: '例: また行こうね!', autocomplete: 'off', enterkeyhint: 'done' });
+    const withDays = h('input', { type: 'checkbox', checked: days.length ? true : null });
+    const grid = h('div', { class: 'ph-grid pick' }), cnt = h('p', { class: 'fld-h', role: 'status' }), out = h('div', { class: 'mem-out' });
+    const err = h('p', { class: 'err', role: 'alert' });
+    sheet('思い出を1枚のPDFにする', (body, close) => {
+      const drawGrid = () => {
+        grid.replaceChildren(...photos.map((p) => {
+          const on = picked.has(p.id), im = h('img', { alt: p.cap || '写真', loading: 'lazy' });
+          trip.blobUrl('q' + p.id).then((u) => { if (u) im.src = u; });
+          return h('button', { type: 'button', class: 'ph' + (on ? ' on' : ''), 'aria-pressed': String(on), onclick: () => {
+            if (on) picked.delete(p.id); else if (picked.size >= MAX) { toast(`1枚に入れられるのは${MAX}枚までです`); return; } else picked.add(p.id);
+            drawGrid();
+          } }, im, h('i', { class: 'ph-ck', 'aria-hidden': 'true' }, on ? icon('tick') : null));
+        }));
+        cnt.textContent = `${picked.size}枚えらんでいます(${MAX}枚まで)。枚数が少ないほど、1枚ずつ大きく入ります。`;
+      };
+      const go = h('button', { type: 'button', class: 'btn pri grow' }, 'PDFを作る');
+      go.addEventListener('click', async () => {
+        const sel = photos.filter((p) => picked.has(p.id));
+        err.textContent = '';
+        if (!sel.length) { err.textContent = '入れる写真を1枚以上えらんでください。'; return; }
+        go.disabled = true;
+        try {
+          const items = [];
+          for (let i = 0; i < sel.length; i++) {
+            go.textContent = `写真を読みこんでいます… ${i + 1}/${sel.length}`;
+            const u = await trip.blobUrl('p' + sel[i].id);
+            if (!u) continue;
+            const im = await R.loadImage(u);
+            items.push({ im, w: im.naturalWidth, h: im.naturalHeight, cap: sel[i].cap || '' });
+          }
+          if (!items.length) throw new Error('nophoto');
+          go.textContent = 'ページを作っています…';
+          const d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start), a = dayParts(d0), z = dayParts(d1), sp = stampText(info.start, info.end);
+          const canvas = await R.renderMemory({
+            title: info.name, dest: info.dest || '', paper: info.paper, note: note.value.trim(),
+            dateText: d0 === d1 ? `${a.y}年${a.m}月${a.d}日(${WD[a.w]})` : `${a.y}年${a.m}月${a.d}日(${WD[a.w]})〜${a.y === z.y ? '' : z.y + '年'}${z.m}月${z.d}日(${WD[z.w]})`,
+            spanText: sp.b, stampA: sp.a, stampB: sp.y,
+            members: st().members.map((m) => m.name), photos: items, days: withDays.checked ? days : [],
+          });
+          const jpeg = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.9));
+          if (!jpeg) throw new Error('canvas');
+          const pdf = R.pdfFromJpeg(new Uint8Array(await jpeg.arrayBuffer()), canvas.width, canvas.height, `${info.name} 旅の思い出`);
+          canvas.width = canvas.height = 0;
+          const base = `${safeName(info.name)} 旅の思い出`, url = URL.createObjectURL(jpeg);
+          urls.push(url);
+          const pdfFile = (() => { try { return new File([pdf], base + '.pdf', { type: 'application/pdf' }); } catch (e) { return null; } })();
+          const canShare = !!(pdfFile && navigator.canShare && navigator.canShare({ files: [pdfFile] }));
+          const pv = h('img', { class: 'mem-pv', alt: 'できあがったページ' }); pv.src = url;
+          out.replaceChildren(
+            h('p', { class: 'okmsg' }, 'できました。A4たて1ページのPDFです。'), pv,
+            h('div', { class: 'stack' },
+              canShare ? h('button', { type: 'button', class: 'btn pri big', onclick: () => { navigator.share({ files: [pdfFile], title: base }).catch(() => {}); } }, 'PDFを保存・共有する') : null,
+              h('button', { type: 'button', class: 'btn big' + (canShare ? '' : ' pri'), onclick: () => saveBlob(pdf, base + '.pdf') }, 'PDFをダウンロード'),
+              h('button', { type: 'button', class: 'btn big', onclick: () => saveBlob(jpeg, base + '.jpg') }, '画像(JPEG)で保存')));
+          go.textContent = 'もう一度作る';
+          requestAnimationFrame(() => out.scrollIntoView({ block: 'start', behavior: 'smooth' }));
+        } catch (e) {
+          console.error(e);
+          err.textContent = e && e.message === 'nophoto' ? '写真をまだ読みこめていません。電波のある所で、もう一度ためしてください。' : 'ページを作れませんでした。写真の枚数を減らして、もう一度ためしてください。';
+          go.textContent = 'PDFを作る';
+        } finally { go.disabled = false; }
+      });
+      body.append(
+        h('p', { class: 'lead' }, '写真と旅行の名前・日にち・メンバーを、A4の紙1枚にまとめます。入れる写真をタップでえらんでください。'),
+        grid, cnt,
+        field('ひとこと(入れなくてもよい)', note),
+        days.length ? h('label', { class: 'check' }, withDays, '行程(日ごとの予定)も入れる') : null,
+        err, out,
+        h('div', { class: 'sheet-f' }, go));
+      drawGrid();
+    }, { onClose: () => urls.forEach((u) => URL.revokeObjectURL(u)) });
+  }
+  function drawPhotos() {
+    const info = st().info, d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start), photos = st().photos;
+    const dayOf = (p) => (p.t ? dateToDay(String(p.t).slice(0, 10)) : null);
+    const days = [...new Set(photos.map(dayOf))].sort((a, b) => (a == null ? 1e9 : a) - (b == null ? 1e9 : b));
+    for (const id of [...thumbEls.keys()]) if (!photos.some((p) => p.id === id)) thumbEls.delete(id);
+    const list = h('div', { class: 'list album' },
+      h('div', { class: 'row tight top' },
+        h('button', { type: 'button', class: 'btn pri grow', disabled: adding ? true : null, onclick: () => photoFile.click() }, adding ? `登録しています… ${adding.done}/${adding.total}` : '＋ 写真を登録する'),
+        photos.length ? h('button', { type: 'button', class: 'btn grow', onclick: memorySheet }, '思い出をPDFにする') : null),
+      !photos.length ? h('p', { class: 'empty' }, '旅行の写真を登録すると、メンバー全員で見られます。えらんだ写真を、思い出として1枚のPDFにまとめることもできます。') : null,
+      days.map((day) => {
+        const items = photos.filter((p) => dayOf(p) === day), p = day == null ? null : dayParts(day);
+        return h('section', { class: 'ld' },
+          p ? h('div', { class: 'ld-h' + (p.w === 0 ? ' sun' : p.w === 6 ? ' sat' : '') }, h('b', { class: 'num' }, `${p.m}/${p.d}`), h('span', { class: 'wd' }, `(${WD[p.w]})`),
+            day >= d0 && day <= d1 && d1 > d0 ? h('span', { class: 'nth' }, `${day - d0 + 1}日目`) : null, h('span', { class: 'nth cnt' }, `${items.length}枚`))
+            : h('div', { class: 'ld-h' }, h('b', {}, '日付なし'), h('span', { class: 'nth cnt' }, `${items.length}枚`)),
+          h('div', { class: 'ph-grid' }, items.map((x) => h('button', { type: 'button', class: 'ph', 'aria-label': x.cap ? `写真 ${x.cap}` : '写真', onclick: () => viewPhoto(x) }, thumbOf(x), x.cap ? h('span', { class: 'ph-cap' }, x.cap) : null))));
+      }),
+      h('p', { class: 'fine' }, '写真は、この端末で小さくしてから暗号化して送ります。見られるのは、合言葉を知っているメンバーだけです。'));
+    keepScroll(list);
+  }
+
   function meter(label, p) {
     if (!p.total) return null;
     return h('div', { class: 'meter' }, h('span', { class: 'meter-l' }, label, h('b', { class: 'num' }, `${p.done}/${p.total}`)),
@@ -1159,7 +1556,7 @@ function tripScreen(reg, tabArg) {
     refresh();
     if (sessionStorage.getItem('ryoko.fresh') === reg.id) { sessionStorage.removeItem('ryoko.fresh'); if (reg.db !== 'local') shareSheet(true); else toast('この端末だけの旅行として作りました'); }
   }).catch((e) => { console.error(e); main.replaceChildren(h('p', { class: 'wait' }, 'この旅行を開けませんでした。一覧に戻って、もう一度ためしてください。')); });
-  return { el, trip, path: `t/${reg.id}/${tab}`, destroy() { dead = true; cancelAnimationFrame(raf); if (chart) chart.destroy(); trip.stop(); } };
+  return { el, trip, path: `t/${reg.id}/${tab}`, destroy() { dead = true; setPaper(null); cancelAnimationFrame(raf); clearTimeout(waitTimer); if (chart) chart.destroy(); trip.stop(); } };
 }
 
 /* ---------- 画面の切り替え ---------- */

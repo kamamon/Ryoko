@@ -109,7 +109,11 @@ async function keysFromMaster(master) {
   const ab = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: none, info: te.encode('ryoko/access/v1') }, hk, 208));
   let access = '';
   for (const v of ab) access += ALPHA[v & 31];
-  return { key, access };
+  // 写真は大きいので、いつも読みこむ場所(access)とは別の場所(blobs)に置く
+  const bb = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: none, info: te.encode('ryoko/blob/v1') }, hk, 208));
+  let blobs = '';
+  for (const v of bb) blobs += ALPHA[v & 31];
+  return { key, access, blobs };
 }
 async function seal(keys, path, obj) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -122,6 +126,20 @@ async function unseal(keys, path, str) {
     if (v !== '1' || !iv || !ct) return null;
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64u.dec(iv), additionalData: te.encode(path) }, keys.key, b64u.dec(ct));
     return JSON.parse(td.decode(pt));
+  } catch (e) { return null; }
+}
+
+/** 写真などのバイト列を暗号化して文字列にする */
+async function sealBytes(keys, path, buf) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(path) }, keys.key, buf);
+  return '1.' + b64u.enc(iv) + '.' + b64u.enc(ct);
+}
+async function unsealBytes(keys, path, str) {
+  try {
+    const [v, iv, ct] = String(str).split('.');
+    if (v !== '1' || !iv || !ct) return null;
+    return await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64u.dec(iv), additionalData: te.encode(path) }, keys.key, b64u.dec(ct));
   } catch (e) { return null; }
 }
 
@@ -150,9 +168,9 @@ class HttpError extends Error { constructor(status, body) { super('HTTP ' + stat
 class RemoteDB {
   constructor(base) { this.base = base.replace(/\/+$/, ''); this.kind = 'remote'; }
   u(path, q = '') { return `${this.base}/${path}.json${q}`; }
-  async req(method, path, body, q) {
+  async req(method, path, body, q, ms = 15000) {
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 15000);
+    const timer = setTimeout(() => ctl.abort(), ms);
     try {
       const r = await fetch(this.u(path, q), { method, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store', signal: ctl.signal });
       if (!r.ok) throw new HttpError(r.status, await r.text().catch(() => ''));
@@ -251,7 +269,7 @@ const Reg = {
   all() { return (LS.get('ryoko.trips', []) || []).filter((t) => t && t.id); },
   get(id) { return this.all().find((t) => t.id === id) || null; },
   save(entry) { const list = this.all().filter((t) => t.id !== entry.id); list.push(entry); LS.set('ryoko.trips', list); },
-  remove(id) { LS.set('ryoko.trips', this.all().filter((t) => t.id !== id)); LS.del('ryoko.cache.' + id); LS.del('ryoko.out.' + id); LS.del('ryoko.view.' + id); },
+  remove(id) { LS.set('ryoko.trips', this.all().filter((t) => t.id !== id)); LS.del('ryoko.cache.' + id); LS.del('ryoko.out.' + id); LS.del('ryoko.view.' + id); LS.del('ryoko.bq.' + id); LS.del('ryoko.bd.' + id); },
 };
 
 /** 引き継ぎで受け取ったが、まだ合言葉を入れていない旅行のID */
@@ -279,22 +297,30 @@ function applyCarry(q) {
   return changed;
 }
 
+/** 表紙の写真を、一覧用の短い形にする(「own:写真のID」か「wiki:小さい画像のURL」) */
+function coverKey(c) {
+  if (!c || typeof c !== 'object') return '';
+  if (c.k === 'own' && c.id) return 'own:' + c.id;
+  if (c.k === 'wiki' && (c.tw || c.url)) return 'wiki:' + (c.tw || c.url);
+  return '';
+}
 class AppError extends Error { constructor(code) { super(code); this.code = code; } }
 
-async function createTrip({ db, name, start, end, password, myName }) {
+async function createTrip({ db, name, start, end, password, myName, extra }) {
   const id = rid(12), mid = rid(8), now = Date.now();
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const master = await deriveMaster(password, salt, ITER);
   const keys = await keysFromMaster(master);
   const tree = {
     ok: await seal(keys, 'ok', { v: 1 }),
-    info: await seal(keys, 'info', { name, start, end, at: now, by: myName }),
+    info: await seal(keys, 'info', Object.assign({}, extra || {}, { name, start, end, at: now, by: myName })),
     m: { [mid]: await seal(keys, 'm/' + mid, { name: myName, color: 0, order: now, at: now, by: myName }) },
   };
   const store = openDB(db);
   await store.put(`trips/${id}/meta`, { v: 1, salt: b64u.enc(salt), iter: ITER });
   await store.put(`trips/${id}/d/${keys.access}`, tree);
-  const reg = { id, db, master: b64u.enc(master), me: mid, name, start, end, opened: now };
+  const ex = extra || {};
+  const reg = { id, db, master: b64u.enc(master), me: mid, name, start, end, opened: now, dest: ex.dest || '', paper: ex.paper || '', cv: coverKey(ex.cover), pos: ex.pos == null ? 50 : ex.pos };
   Reg.save(reg);
   return reg;
 }
@@ -333,7 +359,7 @@ class Trip {
     this.raw = LS.get('ryoko.cache.' + reg.id, {}) || {};
     this.pending = LS.get('ryoko.out.' + reg.id, {}) || {};
     this.local = {}; this.sealed = {}; this.items = {};
-    this.state = { info: null, members: [], bars: [], decisions: [], checks: [], ticks: {}, tickets: [] };
+    this.state = { info: null, members: [], bars: [], decisions: [], checks: [], ticks: {}, tickets: [], photos: [] };
     this.conn = reg.db === 'local' ? 'local' : 'connecting';
     this.subs = new Set(); this.cache = new Map(); this.seq = 0; this.chain = Promise.resolve();
     this.ready = false; this.gotRemote = false; this.retry = 0; this.flushing = false; this.stopped = false;
@@ -381,7 +407,7 @@ class Trip {
     const sealedAtStart = Object.assign({}, this.sealed);
     const flat = {};
     if (typeof this.raw.info === 'string') flat.info = this.raw.info;
-    for (const k of ['m', 'b', 'k', 'c', 'x', 't']) {
+    for (const k of ['m', 'b', 'k', 'c', 'x', 't', 'f']) {
       const g = this.raw[k];
       if (g && typeof g === 'object') for (const id of Object.keys(g)) if (typeof g[id] === 'string') flat[k + '/' + id] = g[id];
     }
@@ -404,22 +430,26 @@ class Trip {
   compose() {
     const all = Object.assign({}, this.items);
     for (const [p, o] of Object.entries(this.local)) { if (o == null) delete all[p]; else all[p] = o; }
-    const st = { info: all.info || null, members: [], bars: [], decisions: [], checks: [], ticks: {}, tickets: [] };
+    const st = { info: all.info || null, members: [], bars: [], decisions: [], checks: [], ticks: {}, tickets: [], photos: [] };
     for (const [p, o] of Object.entries(all)) {
       const i = p.indexOf('/');
       if (i < 0) continue;
       const row = Object.assign({}, o, { id: p.slice(i + 1) });
       const kind = p.slice(0, i);
       if (kind === 'm') st.members.push(row); else if (kind === 'b') st.bars.push(row); else if (kind === 'k') st.decisions.push(row);
-      else if (kind === 'c') st.checks.push(row); else if (kind === 'x') st.ticks[row.id] = row; else if (kind === 't') st.tickets.push(row);
+      else if (kind === 'c') st.checks.push(row); else if (kind === 'x') st.ticks[row.id] = row; else if (kind === 't') st.tickets.push(row); else if (kind === 'f') st.photos.push(row);
     }
     st.members.sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name), 'ja'));
     st.checks.sort((a, b) => (a.order || 0) - (b.order || 0));
     st.tickets.sort((a, b) => String(a.s || '').localeCompare(String(b.s || '')) || (a.made || 0) - (b.made || 0));
+    st.photos.sort((a, b) => String(a.t || '').localeCompare(String(b.t || '')) || (a.made || 0) - (b.made || 0));
     this.state = st;
     if (st.info) {
-      const r = this.reg;
-      if (r.name !== st.info.name || r.start !== st.info.start || r.end !== st.info.end) { r.name = st.info.name; r.start = st.info.start; r.end = st.info.end; Reg.save(r); }
+      // 一覧(ホーム)に出すぶんは、端末にも控えておく
+      const r = this.reg, i = st.info, cv = coverKey(i.cover);
+      if (r.name !== i.name || r.start !== i.start || r.end !== i.end || (r.dest || '') !== (i.dest || '') || (r.paper || '') !== (i.paper || '') || (r.cv || '') !== cv || (r.pos == null ? 50 : r.pos) !== (i.pos == null ? 50 : i.pos)) {
+        r.name = i.name; r.start = i.start; r.end = i.end; r.dest = i.dest || ''; r.paper = i.paper || ''; r.cv = cv; r.pos = i.pos == null ? 50 : i.pos; Reg.save(r);
+      }
     }
   }
   /** 書きこむ。画面にはすぐ出して、暗号化と送信はうしろで進める */
@@ -491,7 +521,7 @@ class Trip {
 
 Object.assign(R, {
   LS, h, rid, clamp, DAY, WD, pad, dateToDay, dayToDate, dtToMin, minToDt, dayParts, fmtDay, fmtClock, fmtSpan, nowMin, todayStr, fmtStamp, barRange,
-  CATS, catOf, TOPICS, MEMBER_COLORS, b64u, keysFromMaster, cleanDbUrl, configDb, defaultDb, testDb, openDB, localDB,
+  CATS, catOf, TOPICS, MEMBER_COLORS, b64u, keysFromMaster, sealBytes, unsealBytes, coverKey, cleanDbUrl, configDb, defaultDb, testDb, openDB, localDB,
   Reg, Known, carryQuery, applyCarry, AppError, createTrip, checkTrip, uploadLocalTrip, Trip,
 });
 })();
