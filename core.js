@@ -333,7 +333,7 @@ class Trip {
     this.raw = LS.get('ryoko.cache.' + reg.id, {}) || {};
     this.pending = LS.get('ryoko.out.' + reg.id, {}) || {};
     this.local = {}; this.sealed = {}; this.items = {};
-    this.state = { info: null, members: [], bars: [], decisions: [], checks: [], ticks: {} };
+    this.state = { info: null, members: [], bars: [], decisions: [], checks: [], ticks: {}, tickets: [] };
     this.conn = reg.db === 'local' ? 'local' : 'connecting';
     this.subs = new Set(); this.cache = new Map(); this.seq = 0; this.chain = Promise.resolve();
     this.ready = false; this.gotRemote = false; this.retry = 0; this.flushing = false; this.stopped = false;
@@ -381,7 +381,7 @@ class Trip {
     const sealedAtStart = Object.assign({}, this.sealed);
     const flat = {};
     if (typeof this.raw.info === 'string') flat.info = this.raw.info;
-    for (const k of ['m', 'b', 'k', 'c', 'x']) {
+    for (const k of ['m', 'b', 'k', 'c', 'x', 't']) {
       const g = this.raw[k];
       if (g && typeof g === 'object') for (const id of Object.keys(g)) if (typeof g[id] === 'string') flat[k + '/' + id] = g[id];
     }
@@ -404,17 +404,18 @@ class Trip {
   compose() {
     const all = Object.assign({}, this.items);
     for (const [p, o] of Object.entries(this.local)) { if (o == null) delete all[p]; else all[p] = o; }
-    const st = { info: all.info || null, members: [], bars: [], decisions: [], checks: [], ticks: {} };
+    const st = { info: all.info || null, members: [], bars: [], decisions: [], checks: [], ticks: {}, tickets: [] };
     for (const [p, o] of Object.entries(all)) {
       const i = p.indexOf('/');
       if (i < 0) continue;
       const row = Object.assign({}, o, { id: p.slice(i + 1) });
       const kind = p.slice(0, i);
       if (kind === 'm') st.members.push(row); else if (kind === 'b') st.bars.push(row); else if (kind === 'k') st.decisions.push(row);
-      else if (kind === 'c') st.checks.push(row); else if (kind === 'x') st.ticks[row.id] = row;
+      else if (kind === 'c') st.checks.push(row); else if (kind === 'x') st.ticks[row.id] = row; else if (kind === 't') st.tickets.push(row);
     }
     st.members.sort((a, b) => (a.order || 0) - (b.order || 0) || String(a.name).localeCompare(String(b.name), 'ja'));
     st.checks.sort((a, b) => (a.order || 0) - (b.order || 0));
+    st.tickets.sort((a, b) => String(a.s || '').localeCompare(String(b.s || '')) || (a.made || 0) - (b.made || 0));
     this.state = st;
     if (st.info) {
       const r = this.reg;

@@ -362,7 +362,7 @@ class Chart {
 
   barEl(it) {
     const c = this.c, s = c.scale, x = it.x, b = x.b, cat = catOf(b.cat);
-    const label = b.title || cat.label;
+    const label = b.title || cat.label, lk = !x.ghost && this.locked(b);
     const P = s.pos(x.sm), L = Math.max(10, s.posEnd(x.em) - P - it.inset * 2);
     const tiny = c.vert ? L < 16 : L < 26;
     let who = null;
@@ -371,11 +371,11 @@ class Chart {
       who = m ? h('span', { class: 'dot', style: { background: memberColor(m) } }) : h('span', { class: 'dot dot-all' });
     }
     const el = h('div', {
-      class: `bar pt c-${cat.id}${it.cls ? ' ' + it.cls : ''}${x.ghost ? ' ghost' : ''}${b.id && b.id === this.sel ? ' sel' : ''}${tiny ? ' tiny' : ''}`,
+      class: `bar pt c-${cat.id}${it.cls ? ' ' + it.cls : ''}${x.ghost ? ' ghost' : ''}${b.id && b.id === this.sel ? ' sel' : ''}${tiny ? ' tiny' : ''}${lk ? ' lk' : ''}`,
       data: x.ghost ? {} : { id: b.id }, title: x.ghost ? null : `${label}(${this.whoName(b.who)}) ${fmtSpan(x.sm, x.em, b.allDay)}`,
       style: { '--t': P + it.inset, '--l': L, '--x': it.c, '--s': it.s },
     }, h('span', { class: 'bl' }, who, cat.id === 'ng' ? h('span', { class: 'ngx', 'aria-hidden': 'true' }, '✕') : null, label));
-    if (!x.ghost) el.append(h('i', { class: 'hl' }), h('i', { class: 'hr' }));
+    if (!x.ghost && !lk) el.append(h('i', { class: 'hl' }), h('i', { class: 'hr' }));
     return el;
   }
 
@@ -502,7 +502,10 @@ class Chart {
       h('div', { class: 'selinfo' },
         h('b', { class: 'selt' }, b.title || catOf(b.cat).label),
         h('span', { class: 'sels' }, `${this.whoName(who)}　${fmtSpan(sm, em, b.allDay)}`)),
-      h('div', { class: 'selbtns' },
+      this.locked(b) ? h('div', { class: 'selbtns' },
+        h('button', { type: 'button', class: 'btn sm', onclick: () => this.editSel() }, 'チケットを開く'),
+        h('button', { type: 'button', class: 'btn sm ghost', 'aria-label': '選択をやめる', onclick: () => this.select(null) }, '×'))
+      : h('div', { class: 'selbtns' },
         h('button', { type: 'button', class: 'btn sm', onclick: () => this.editSel() }, '編集'),
         h('button', { type: 'button', class: 'btn sm', onclick: () => this.onCopy(b) }, 'コピー'),
         h('button', { type: 'button', class: 'btn sm danger', onclick: () => this.deleteSel() }, '削除'),
@@ -521,10 +524,12 @@ class Chart {
     if (el) el.classList.add('sel');
     this.renderFoot();
   }
+  /** チケットから入った予定か(時刻や人はチケットの画面で変える) */
+  locked(b) { return !!(b && b.tk && this.isLocked && this.isLocked(b)); }
   editSel() { const x = this.c.bars.find((v) => v.b.id === this.sel); if (x) this.onEdit(x.b, false); }
   deleteSel() {
     const x = this.c.bars.find((v) => v.b.id === this.sel);
-    if (!x) return;
+    if (!x || this.locked(x.b)) return;
     const b = x.b;
     this.sel = null;
     this.trip.remove('b', b.id);
@@ -693,6 +698,7 @@ class Chart {
     if (!x) return;
     if (e.key === 'Escape') { this.select(null); return; }
     if (e.key === 'Enter') { e.preventDefault(); this.editSel(); return; }
+    if (this.locked(x.b)) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.deleteSel(); return; }
     const back = this.c.vert ? 'ArrowUp' : 'ArrowLeft', fwd = this.c.vert ? 'ArrowDown' : 'ArrowRight';
     if (e.key !== back && e.key !== fwd) return;
@@ -708,6 +714,7 @@ class Chart {
     const el = this.findBar(id);
     if (!x || !el) return;
     this.select(id);
+    if (this.locked(x.b)) return;
     const inset = c.mode === 'day' ? 2 : 1;
     this.drag = { id, kind, x, el, track: el.closest('.track'), p0: V ? pd.y : pd.x, sc0: this.scrollT, nsm: x.sm, nem: x.em, row: x.b.who, rowEl: null, inset };
     el.classList.add('dragging');

@@ -218,7 +218,7 @@ input:focus, textarea:focus { outline: 2.5px solid var(--gold); outline-offset: 
 .sync-off::before, .sync-bad::before { background: #ff8b7b; }
 .sync-local::before { background: transparent; border: 1.5px solid var(--on-cover); }
 .tnav { display: flex; border-top: 1px solid var(--line-2); background: var(--paper); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); flex: none; }
-.tnav button { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 56px; padding: 6px 2px 5px; border: 0; border-top: 3px solid transparent; margin-top: -1px; background: none; color: var(--ink-2); font-size: 11px; line-height: 1.2; }
+.tnav button { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 56px; padding: 6px 2px 5px; border: 0; border-top: 3px solid transparent; margin-top: -1px; background: none; color: var(--ink-2); font-size: 11px; line-height: 1.2; white-space: nowrap; }
 .tnav button:active { background: var(--press); }
 .tnav button.on { color: var(--cover-ink); border-top-color: var(--cover-ink); font-weight: 700; }
 .tnav .ic-svg { width: 24px; height: 24px; }
@@ -287,6 +287,44 @@ input:focus, textarea:focus { outline: 2.5px solid var(--gold); outline-offset: 
 .auto-i { border-bottom: 1px solid var(--line); min-height: 48px; }
 .auto-i span { display: flex; flex: 1; justify-content: space-between; gap: 10px; align-items: baseline; }
 .auto-i small { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+
+/* チケット(切符の形) */
+.tickets > .chips { margin: 14px 0 0; }
+.tickets .ld-h { margin-top: 8px; }
+.tk { position: relative; display: block; margin-top: 12px; border: 1.5px solid var(--line-2); border-radius: 10px; background: var(--paper); }
+.tk.todo { border-style: dashed; }
+.tk-top { display: grid; gap: 8px; width: 100%; text-align: left; border: 0; background: none; padding: 11px 14px 12px; border-radius: 10px 10px 0 0; min-height: 56px; }
+.tk-top:active { background: var(--press); }
+.tk-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px; color: var(--ink-2); min-width: 0; }
+.tk-kind > span { white-space: nowrap; }
+.tk-kind .ic-svg { width: 20px; height: 20px; color: var(--cover-ink); flex: none; }
+.tk-no { font-family: var(--numf); font-size: 19px; font-weight: 600; color: var(--ink); line-height: 1.2; margin-left: 4px; min-width: 0; overflow-wrap: anywhere; }
+.tk-date { font-size: 16px; font-weight: 500; color: var(--ink-2); white-space: nowrap; }
+.tag.todo { color: var(--red); border-color: var(--red); }
+.tk-route { display: grid; grid-template-columns: minmax(0, 1fr) minmax(28px, 64px) minmax(0, 1fr); align-items: center; gap: 10px; }
+.tk-route.one { grid-template-columns: 1fr; }
+.tk-st { display: grid; min-width: 0; }
+.tk-st.end { text-align: right; }
+.tk-st b { font-size: 19px; line-height: 1.3; overflow-wrap: anywhere; }
+.tk-st .num { font-size: 28px; line-height: 1.05; font-weight: 600; white-space: nowrap; }
+.tk-arrow { position: relative; height: 2px; background: var(--ink-3); border-radius: 1px; }
+.tk-arrow::after { content: ""; position: absolute; right: -1px; top: 50%; width: 9px; height: 9px; margin-top: -5.5px; border-top: 2px solid var(--ink-3); border-right: 2px solid var(--ink-3); transform: rotate(45deg); }
+.tk-bot { position: relative; border-top: 1.5px dashed var(--line-2); background: var(--paper-2); border-radius: 0 0 9px 9px; padding: 10px 14px 10px; display: grid; gap: 6px; }
+/* 切符の切り取り線の両端の切り欠き */
+.tk-bot::before, .tk-bot::after { content: ""; position: absolute; top: -9px; width: 16px; height: 16px; border-radius: 50%; background: var(--paper); border: 1.5px solid var(--line-2); }
+.tk-bot::before { left: -9.5px; clip-path: inset(0 0 0 50%); }
+.tk-bot::after { right: -9.5px; clip-path: inset(0 50% 0 0); }
+.tk-kvs { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; }
+.tk-kv { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; }
+.tk-kv small { font-size: 11px; color: var(--ink-2); white-space: nowrap; }
+.tk-kv b { font-family: var(--numf); font-size: 19px; font-weight: 600; letter-spacing: .02em; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.tk-kv .btn { align-self: center; min-height: 40px; padding: 2px 12px; margin-left: 2px; }
+.tk-memo { font-size: 13px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.tk-foot { display: flex; align-items: center; gap: 10px; }
+.tk-who { flex: 1; min-width: 0; font-size: 12px; color: var(--ink-2); }
+.route { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: end; }
+.route.one { grid-template-columns: 1fr; }
+.route-a { font-style: normal; color: var(--ink-3); padding-bottom: 12px; }
 
 /* メンバー */
 .mlist { margin-bottom: 12px; }
@@ -453,6 +491,10 @@ input:focus, textarea:focus { outline: 2.5px solid var(--gold); outline-offset: 
 .bar.c-ng { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 30%, var(--paper)) 0 5px, var(--paper) 5px 10px); border-style: dashed; }
 .bar.sel { z-index: 3; outline: 2px solid var(--ink); outline-offset: 2px; touch-action: none; cursor: grab; }
 .bar.dragging { z-index: 5; opacity: .93; box-shadow: 0 6px 16px rgba(0, 0, 0, .28); cursor: grabbing; }
+.bar.lk { border-style: solid; }
+.bar.lk .bl { padding-right: 9px; }
+.bar.lk:not(.tiny)::after { content: ""; position: absolute; top: 2px; bottom: 2px; right: 5px; border-right: 2px dotted color-mix(in srgb, var(--c) 70%, var(--ink)); opacity: .7; }
+.bar.lk.sel { cursor: default; }
 .bar.ghost { border-style: dashed; opacity: .75; pointer-events: none; }
 .o-h .bar { top: calc(var(--x) * 1px); height: calc(var(--s) * 1px); }
 .o-h .bl { position: sticky; left: calc(var(--namew) + 10px); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
@@ -566,6 +608,9 @@ input:focus, textarea:focus { outline: 2.5px solid var(--gold); outline-offset: 
   .ctools { gap: 5px; padding-left: 6px; padding-right: 6px; }
   .segb { padding: 0 7px; min-width: 36px; }
   .tb { padding: 0 8px; }
+  .when-r { grid-template-columns: 2.6em minmax(0, 1.35fr) minmax(0, 1fr); gap: 6px; }
+  .when-r input { padding-left: 6px; padding-right: 2px; }
+  .when-r input::-webkit-calendar-picker-indicator { margin-left: 0; padding-left: 0; padding-right: 0; }
 }
 @media (min-width: 900px) {
   .bar { font-size: 14px; }

@@ -29,6 +29,11 @@ const ICONS = {
   people: '<circle cx="9" cy="8.5" r="3.2" stroke-width="2"/><path d="M3 19c.6-3.4 3-5 6-5s5.4 1.6 6 5" stroke-width="2" stroke-linecap="round"/><path d="M16 6.2a3 3 0 010 5.6M18.2 14.6c1.6.7 2.5 2.1 2.8 4.4" stroke-width="2" stroke-linecap="round"/>',
   back: '<path d="M14.5 5l-7 7 7 7" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>',
   tick: '<path d="M5.5 12.5l4.2 4.2 8.8-9.6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>',
+  ticket: '<path d="M4 8.5a2 2 0 012-2h12a2 2 0 012 2V10a2 2 0 000 4v1.5a2 2 0 01-2 2H6a2 2 0 01-2-2V14a2 2 0 000-4z" stroke-width="2" stroke-linejoin="round"/><path d="M14 7.5v9" stroke-width="2" stroke-dasharray="2 2.4"/>',
+  air: '<path d="M12 2.5c.9 0 1.5 1 1.5 2.5v4l7.5 4.5v2l-7.5-2.3v4.3l2.3 1.7V21L12 20l-3.8 1v-1.8l2.3-1.7v-4.3L3 15.5v-2L10.5 9V5c0-1.5.6-2.5 1.5-2.5z" stroke-width="1.7" stroke-linejoin="round"/>',
+  rail: '<rect x="5.5" y="3.5" width="13" height="13" rx="3" stroke-width="2"/><path d="M5.5 10.5h13M9 20.5l1.4-4M15 20.5l-1.4-4" stroke-width="2" stroke-linecap="round"/><circle cx="9" cy="13.6" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="13.6" r="1" fill="currentColor" stroke="none"/>',
+  bus: '<rect x="4.5" y="4" width="15" height="13" rx="2.5" stroke-width="2"/><path d="M4.5 11h15M8 17v2.5M16 17v2.5" stroke-width="2" stroke-linecap="round"/><circle cx="8" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="16" cy="14" r="1" fill="currentColor" stroke="none"/>',
+  ship: '<path d="M3.5 14.5h17l-2.2 5H5.7zM7 14.5V9.5h10v5M12 9.5V4.5" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>',
 };
 function icon(name) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -133,6 +138,29 @@ function cover(title, sub, right, backHref) {
     right || null);
 }
 
+/* ---------- チケット(飛行機・新幹線など) ---------- */
+const TK_KINDS = [
+  { id: 'air', label: '飛行機', icon: 'air', no: '便名', noPh: '例: JAL907', from: '出発する空港', to: '着く空港', seatPh: '例: 23A・23B', dep: '出発', arr: '到着' },
+  { id: 'rail', label: '新幹線・電車', icon: 'rail', no: '列車名', noPh: '例: のぞみ12号', from: '乗る駅', to: '降りる駅', seatPh: '例: 5号車 12A・12B', dep: '出発', arr: '到着' },
+  { id: 'bus', label: 'バス', icon: 'bus', no: '便名・路線', noPh: '例: 高速バス 111便', from: '乗る所', to: '降りる所', seatPh: '例: 3A', dep: '出発', arr: '到着' },
+  { id: 'ship', label: '船', icon: 'ship', no: '船・便の名前', noPh: '例: フェリー 第3便', from: '乗る港', to: '着く港', seatPh: '例: 2等 自由席', dep: '出発', arr: '到着' },
+  { id: 'etc', label: '入場券など', icon: 'ticket', no: 'チケットの名前', noPh: '例: 水族館 入場券', from: '場所', to: '', seatPh: '例: A列 12番', dep: 'はじまり', arr: 'おわり' },
+];
+const tkKind = (id) => TK_KINDS.find((k) => k.id === id) || TK_KINDS[0];
+function tkTitle(t) {
+  const route = t.from && t.to ? `${t.from}→${t.to}` : (t.from || t.to || '');
+  return [t.no, route].filter(Boolean).join(' ') || tkKind(t.kind).label;
+}
+/** チケットの出発・到着を分に。時刻が入っていなければ null */
+function tkTimes(t) {
+  const timed = (v) => v && String(v).length > 10;
+  const sm = timed(t.s) ? dtToMin(t.s) : null;
+  let em = timed(t.e) ? dtToMin(t.e) : null;
+  if (sm != null && em != null && !(em > sm)) em = null;
+  return { sm, em, day: t.s ? dateToDay(t.s) : null };
+}
+const safeLink = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
+
 /* ---------- チェックリストの候補を、旅行の内容から作る ---------- */
 const CK_GROUPS = ['予約・手配', '持ち物', '出発前'];
 const defaultScope = (group) => (group === '予約・手配' ? 'one' : 'each');
@@ -142,8 +170,12 @@ function suggestChecks(st) {
   const add = (group, scope, text) => out.push({ group, scope, text });
   const d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start);
   const nights = Math.max(0, d1 - d0), month = dayParts(d0).m;
-  const text = [info.name || ''].concat(st.bars.map((b) => `${b.title || ''} ${b.memo || ''}`), st.decisions.map((k) => `${k.title || ''} ${k.body || ''}`)).join('\n');
+  const tickets = st.tickets || [];
+  const text = [info.name || ''].concat(st.bars.map((b) => `${b.title || ''} ${b.memo || ''}`), st.decisions.map((k) => `${k.title || ''} ${k.body || ''}`),
+    tickets.map((t) => `${tkKind(t.kind).label} ${t.no || ''} ${t.from || ''} ${t.to || ''} ${t.memo || ''}`)).join('\n');
   const has = (re) => re.test(text);
+  // その種類のチケットが全部「取った」になっていれば、予約の項目は出さない
+  const got = (kind) => tickets.some((t) => t.kind === kind) && tickets.every((t) => t.kind !== kind || t.status !== 'todo');
   const FLIGHT = /飛行機|空港|フライト|航空|JAL|ANA|LCC|ピーチ|ジェットスター|スカイマーク|羽田|成田|関空|伊丹/i;
   const ABROAD = /海外|パスポート|入国|出国|ハワイ|グアム|韓国|ソウル|台湾|台北|バンコク|ベトナム|シンガポール|ヨーロッパ|アメリカ|香港/;
   const TRAIN = /新幹線|電車|特急|JR|切符|きっぷ|鉄道/i, CAR = /レンタカー|ドライブ|運転|高速|車で|マイカー|駐車/;
@@ -153,16 +185,17 @@ function suggestChecks(st) {
   const stays = [...new Set(st.bars.filter((b) => b.cat === 'stay').map((b) => b.title || '宿'))].slice(0, 3);
   if (stays.length) for (const t of stays) add(G1, 'one', `宿の予約を確かめる(${t})`);
   else if (nights > 0) add(G1, 'one', '宿を予約する');
-  if (has(FLIGHT)) add(G1, 'one', '航空券を予約する');
-  if (has(TRAIN)) add(G1, 'one', '切符・指定席を予約する');
+  if (has(FLIGHT) && !got('air')) add(G1, 'one', '航空券を予約する');
+  if (has(TRAIN) && !got('rail')) add(G1, 'one', '切符・指定席を予約する');
   if (has(/レンタカー/)) add(G1, 'one', 'レンタカーを予約する');
-  if (has(/夜行バス|高速バス|バスツアー/)) add(G1, 'one', 'バスを予約する');
-  if (has(/ディズニー|USJ|ユニバ|遊園地|テーマパーク|ライブ|フェス|観戦|チケット|水族館|美術館/i)) add(G1, 'one', 'チケットを買う');
+  if (has(/夜行バス|高速バス|バスツアー/) && !got('bus')) add(G1, 'one', 'バスを予約する');
+  if (has(/ディズニー|USJ|ユニバ|遊園地|テーマパーク|ライブ|フェス|観戦|チケット|水族館|美術館/i) && !tickets.some((t) => t.kind === 'etc')) add(G1, 'one', 'チケットを買う');
   if (has(ABROAD)) add(G1, 'one', '海外旅行保険に入る');
   if (has(CAMP)) add(G1, 'one', '食材を買い出す');
   for (const k of st.decisions.filter((v) => v.status === 'open').slice(0, 5)) add(G1, 'one', `決める: ${k.title}`);
   if (!st.decisions.some((k) => k.topic === '集合') && !st.bars.some((b) => /集合/.test(b.title || ''))) add(G1, 'one', '集合の場所と時間を決める');
   if (!st.decisions.some((k) => k.topic === 'お金')) add(G1, 'one', '費用の分け方を決める');
+  for (const t of tickets.filter((v) => v.status === 'todo').slice(0, 5)) add(G1, 'one', `チケットを取る: ${tkTitle(t)}`);
   add(G1, 'one', '予約の内容を全員に伝える');
 
   add(G2, 'each', '財布・現金'); add(G2, 'each', 'スマホ・充電器'); add(G2, 'each', '身分証・保険証'); add(G2, 'each', '常備薬');
@@ -368,7 +401,7 @@ function setupScreen() {
 }
 
 /* ---------- 旅行の画面 ---------- */
-const TABS = ['sum', 'chart', 'check', 'members'];
+const TABS = ['sum', 'chart', 'tickets', 'check', 'members'];
 function tripScreen(reg, tabArg) {
   reg.opened = Date.now(); Reg.save(reg);
   const trip = new R.Trip(reg);
@@ -401,7 +434,7 @@ function tripScreen(reg, tabArg) {
   }
   function drawNav() {
     const b = (id, label, ic) => h('button', { type: 'button', class: tab === id ? 'on' : '', 'aria-current': tab === id ? 'page' : null, onclick: () => go(id) }, icon(ic), h('span', {}, label));
-    nav.replaceChildren(b('sum', 'まとめ', 'sum'), b('chart', '工程表', 'bars'), b('check', 'チェック', 'check'), b('members', 'メンバー', 'people'));
+    nav.replaceChildren(b('sum', 'まとめ', 'sum'), b('chart', '工程表', 'bars'), b('tickets', 'チケット', 'ticket'), b('check', 'チェック', 'check'), b('members', 'メンバー', 'people'));
   }
   function drawMain() {
     if (!trip.ready) { main.replaceChildren(h('p', { class: 'wait' }, '読みこんでいます…')); return; }
@@ -411,13 +444,14 @@ function tripScreen(reg, tabArg) {
       return;
     }
     if (tab === 'chart') {
-      if (!chart) chart = new R.Chart({ trip, onEdit: editBar, onCopy: copyBar, onMember: editMember, onAddMember: () => editMember(null), onCompare: compareSheet, onOptions: optionsSheet });
+      if (!chart) chart = new R.Chart({ trip, isLocked: (b) => !!ticketOf(b), onEdit: editBar, onCopy: copyBar, onMember: editMember, onAddMember: () => editMember(null), onCompare: compareSheet, onOptions: optionsSheet });
       const back = chart.el.parentNode !== main;
       if (back) main.replaceChildren(chart.el);
       chart.render();
       if (back) chart.unstash();
     } else if (tab === 'sum') drawSum();
     else if (tab === 'check') drawCheck();
+    else if (tab === 'tickets') drawTickets();
     else drawMembers();
   }
   function refresh() { if (dead) return; cancelAnimationFrame(raf); raf = requestAnimationFrame(() => { if (dead) return; drawHead(); drawMain(); whoAmI(); }); }
@@ -447,6 +481,7 @@ function tripScreen(reg, tabArg) {
 
   /* --- 予定の編集 --- */
   function editBar(bar, isNew) {
+    if (bar && bar.id && ticketOf(bar)) { editTicket(ticketOf(bar)); return; }
     const d = Object.assign({ title: '', cat: 'play', memo: '', who: 'all', allDay: false }, bar);
     const r0 = barRange(d);
     const sDate = dayToDate(Math.floor(r0.sm / DAY));
@@ -456,7 +491,7 @@ function tripScreen(reg, tabArg) {
     let whoSet = new Set([d.who]);
     const title = h('input', { type: 'text', maxlength: '40', placeholder: '例: 空港に集合', value: d.title || '', autocomplete: 'off', enterkeyhint: 'done' });
     const iSD = h('input', { type: 'date', value: sDate, required: true, 'aria-label': 'はじめの日' }), iED = h('input', { type: 'date', value: eDate, required: true, 'aria-label': 'おわりの日' });
-    const iST = h('input', { type: 'time', value: sTime, step: '300', 'aria-label': 'はじめの時刻' }), iET = h('input', { type: 'time', value: eTime, step: '300', 'aria-label': 'おわりの時刻' });
+    const iST = h('input', { type: 'time', value: sTime, 'aria-label': 'はじめの時刻' }), iET = h('input', { type: 'time', value: eTime, 'aria-label': 'おわりの時刻' });
     const allDay = h('input', { type: 'checkbox', checked: d.allDay ? true : null });
     const memo = h('textarea', { rows: '2', maxlength: '300', placeholder: '場所・持ち物・予約番号など' }); memo.value = d.memo || '';
     const err = h('p', { class: 'err', role: 'alert' });
@@ -529,6 +564,7 @@ function tripScreen(reg, tabArg) {
     return s;
   }
   function copyBar(bar) {
+    if (bar.tk) { bar = Object.assign({}, bar); delete bar.tk; }
     const others = whoItems().filter((x) => x.id !== bar.who);
     if (!others.length) { toast('コピー先のメンバーがいません'); return; }
     let picked = new Set();
@@ -634,6 +670,14 @@ function tripScreen(reg, tabArg) {
         if (day !== cur) { cur = day; L.push(fmtDay(day)); }
         const span = fmtSpan(x.sm, x.em, x.b.allDay).replace(fmtDay(day) + ' ', '');
         L.push(`　${span}　[${memberName(x.b.who)}] ${x.b.title || catOf(x.b.cat).label}`);
+      }
+    }
+    if (st().tickets.length) {
+      L.push('', '■チケット');
+      for (const t of st().tickets) {
+        const tm = tkTimes(t);
+        const when = tm.sm != null ? (tm.em != null ? fmtSpan(tm.sm, tm.em, false) : `${fmtDay(Math.floor(tm.sm / DAY))} ${fmtClock(tm.sm - Math.floor(tm.sm / DAY) * DAY)}`) : (tm.day != null ? fmtDay(tm.day) : '');
+        L.push(`・${when} [${tkKind(t.kind).label}] ${tkTitle(t)}${t.seat ? ' / 座席 ' + t.seat : ''}${t.code ? ' / 予約番号 ' + t.code : ''}${t.status === 'todo' ? ' / まだ取っていない' : ''}(${tkWhoNames(t).join('・')})`);
       }
     }
     if (st().checks.length) {
@@ -788,6 +832,10 @@ function tripScreen(reg, tabArg) {
         })) : h('p', { class: 'empty' }, st().bars.length ? '時間の決まった予定は、このあとありません。' : 'まだ予定が入っていません。工程表から入れられます。')),
 
       h('section', {},
+        h('div', { class: 'sec-h' }, h('h2', {}, 'チケット'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('tickets') }, 'チケットを開く')),
+        nextTickets(2).length ? nextTickets(2).map((t) => ticketCard(t, true)) : h('p', { class: 'empty' }, st().tickets.length ? 'このあと使うチケットはありません。' : '飛行機や新幹線の便名・座席・予約番号をまとめておけます。')),
+
+      h('section', {},
         h('div', { class: 'sec-h' }, h('h2', {}, 'チェックリスト'), h('button', { type: 'button', class: 'btn sm', onclick: () => go('check') }, 'チェックを開く')),
         ck.total ? h('div', { class: 'meters' }, meter('自分の分', ck.mine), meter('みんなで1つ', ck.shared))
           : h('p', { class: 'empty' }, '持ち物や予約の確認を、旅行の内容から自動で作れます。')));
@@ -797,6 +845,150 @@ function tripScreen(reg, tabArg) {
     if (!p.total) return null;
     return h('div', { class: 'meter' }, h('span', { class: 'meter-l' }, label, h('b', { class: 'num' }, `${p.done}/${p.total}`)),
       h('span', { class: 'meter-b', role: 'img', 'aria-label': `${label} ${p.total}件のうち${p.done}件が済み` }, h('i', { style: { width: Math.round((p.done / p.total) * 100) + '%' } })));
+  }
+
+  /* --- チケット --- */
+  let tkMine = false;
+  /** この予定のもとになっているチケット(なければ null) */
+  function ticketOf(b) { return (b && b.tk && st().tickets.find((t) => t.id === b.tk)) || null; }
+  const tkMembers = (t) => (t.who || []).filter((id) => st().members.some((m) => m.id === id));
+  const tkForAll = (t) => { const ids = tkMembers(t); return !ids.length || (ids.length === st().members.length && ids.length > 1); };
+  const tkWhoNames = (t) => (tkForAll(t) ? ['みんな'] : tkMembers(t).map(memberName));
+  /** チケットの内容を、工程表のバーに写す(全員ぶんなら「みんな」の行に1本、そうでなければ1人1本) */
+  function syncTicketBars(t) {
+    // バーの名前(id)はチケットと人から決める。2台で同時に保存しても、同じバーが2本にならない
+    const linked = st().bars.filter((b) => b.tk === t.id);
+    const tm = tkTimes(t);
+    const want = t.chart !== false && tm.sm != null ? (tkForAll(t) ? ['all'] : tkMembers(t)) : [];
+    for (const b of linked) if (!want.includes(b.who)) trip.remove('b', b.id);
+    for (const who of want) {
+      const cur = linked.find((b) => b.who === who);
+      trip.put('b', Object.assign({}, cur || { id: 'tk' + t.id + who }, { who, title: tkTitle(t), cat: t.kind === 'etc' ? 'play' : 'move', allDay: false, s: minToDt(tm.sm), e: minToDt(tm.em != null ? tm.em : tm.sm + 60), memo: t.seat ? `座席 ${t.seat}` : '', tk: t.id }));
+    }
+  }
+  function removeTicket(t) {
+    const bars = st().bars.filter((b) => b.tk === t.id);
+    bars.forEach((b) => trip.remove('b', b.id));
+    trip.remove('t', t.id);
+    return () => { trip.put('t', t); bars.forEach((b) => trip.put('b', b)); };
+  }
+  function nextTickets(limit) {
+    const now = nowMin();
+    return st().tickets.filter((t) => { const tm = tkTimes(t); const end = tm.em != null ? tm.em : tm.sm != null ? tm.sm + 60 : tm.day != null ? (tm.day + 1) * DAY : -1; return end > now; }).slice(0, limit);
+  }
+  function editTicket(t, preset) {
+    const isNew = !t, me = trip.me(), info = st().info;
+    const d = Object.assign({ kind: 'air', no: '', from: '', to: '', s: info.start, e: '', seat: '', code: '', price: '', memo: '', link: '', status: 'booked', chart: true, who: me ? [me.id] : [] }, preset || {}, t || {});
+    let who = new Set(tkMembers(d));
+    const inp = (attrs) => h('input', Object.assign({ type: 'text', autocomplete: 'off' }, attrs));
+    const no = inp({ maxlength: '40', value: d.no, enterkeyhint: 'next' }), from = inp({ maxlength: '30', value: d.from, enterkeyhint: 'next' }), to = inp({ maxlength: '30', value: d.to, enterkeyhint: 'next' });
+    const sD = h('input', { type: 'date', value: String(d.s || '').slice(0, 10), required: true }), sT = h('input', { type: 'time', value: String(d.s || '').slice(11) });
+    const eD = h('input', { type: 'date', value: String(d.e || d.s || '').slice(0, 10) }), eT = h('input', { type: 'time', value: String(d.e || '').slice(11) });
+    const seat = inp({ maxlength: '60', value: d.seat }), code = inp({ maxlength: '40', value: d.code, autocapitalize: 'characters', spellcheck: 'false' });
+    const price = inp({ maxlength: '30', value: d.price, placeholder: '例: 1人 12,800円' });
+    const link = h('input', { type: 'url', inputmode: 'url', maxlength: '300', value: d.link || '', placeholder: 'https://', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
+    const memo = h('textarea', { rows: '2', maxlength: '400', placeholder: '搭乗口、受け取り方、QRコードの場所など' }); memo.value = d.memo || '';
+    const toChart = h('input', { type: 'checkbox', checked: d.chart !== false ? true : null });
+    const err = h('p', { class: 'err', role: 'alert' });
+    const L = { no: h('span', { class: 'fld-l' }), from: h('span', { class: 'fld-l' }), to: h('span', { class: 'fld-l' }), dep: h('span', { class: 'when-l' }), arr: h('span', { class: 'when-l' }) };
+    const toFld = h('label', { class: 'fld' }, L.to, to), arrow = h('i', { class: 'route-a', 'aria-hidden': 'true' }, '→');
+    const route = h('div', { class: 'route' }, h('label', { class: 'fld' }, L.from, from), arrow, toFld);
+    const relabel = () => {
+      const k = tkKind(d.kind);
+      L.no.textContent = k.no; no.placeholder = k.noPh; L.from.textContent = k.from; L.to.textContent = k.to || ''; L.dep.textContent = k.dep; L.arr.textContent = k.arr;
+      toFld.hidden = !k.to; arrow.hidden = !k.to; route.classList.toggle('one', !k.to); seat.placeholder = k.seatPh;
+      sD.setAttribute('aria-label', k.dep + 'の日'); sT.setAttribute('aria-label', k.dep + 'の時刻'); eD.setAttribute('aria-label', k.arr + 'の日'); eT.setAttribute('aria-label', k.arr + 'の時刻');
+    };
+    relabel();
+    sD.addEventListener('change', () => { if (!eD.value || eD.value < sD.value) eD.value = sD.value; });
+    sheet(isNew ? 'チケットを登録する' : 'チケットを変える', (body, close) => {
+      const members = st().members.map((m) => ({ id: m.id, label: m.name, swatch: true, color: colorOf(m) }));
+      const whoBox = h('div', {});
+      const drawWho = () => whoBox.replaceChildren(chips(members, who, (v) => { who = v; }, { multi: true, allowNone: true }));
+      drawWho();
+      body.append(h('form', { class: 'form tight', onsubmit: (e) => {
+        e.preventDefault(); err.textContent = '';
+        const k = tkKind(d.kind);
+        const rec = { kind: d.kind, no: no.value.trim(), from: from.value.trim(), to: k.to ? to.value.trim() : '', seat: seat.value.trim(), code: code.value.trim(), price: price.value.trim(), memo: memo.value.trim(), status: d.status, chart: toChart.checked, who: [...who] };
+        if (!sD.value) { err.textContent = `${k.dep}の日を入れてください。`; return; }
+        if (!rec.no && !rec.from && !rec.to) { err.textContent = `「${k.no}」か「${k.from}」を入れてください。`; return; }
+        rec.s = sT.value ? `${sD.value}T${sT.value}` : sD.value;
+        rec.e = eT.value ? `${eD.value || sD.value}T${eT.value}` : '';
+        if (rec.e && rec.s.length > 10 && !(dtToMin(rec.e) > dtToMin(rec.s))) { err.textContent = `${k.arr}は、${k.dep}より後にしてください。日をまたぐときは、${k.arr}の日を次の日にします。`; return; }
+        const lk = link.value.trim();
+        if (lk && !safeLink(lk)) { err.textContent = 'リンクは https:// で始まるものを入れてください。'; return; }
+        rec.link = lk;
+        const saved = trip.put('t', Object.assign({}, t || { id: rid(10), made: Date.now() }, rec));
+        syncTicketBars(saved);
+        close();
+        if (isNew) toast(rec.chart && rec.s.length > 10 ? '登録しました。工程表にも入れました' : '登録しました');
+      } },
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '種類'), chips(TK_KINDS.map((k) => ({ id: k.id, label: k.label })), d.kind, (v) => { d.kind = v; relabel(); })),
+        h('label', { class: 'fld' }, L.no, no),
+        route,
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'いつ'),
+          h('div', { class: 'when' }, h('div', { class: 'when-r' }, L.dep, sD, sT), h('div', { class: 'when-r' }, L.arr, eD, eT)),
+          h('span', { class: 'fld-h' }, '時刻が決まっていなければ、空のままでかまいません。')),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, 'だれの分(同じ便に乗る人)'), whoBox,
+          h('div', { class: 'row tight' }, h('button', { type: 'button', class: 'btn sm', onclick: () => { who = new Set(st().members.map((m) => m.id)); drawWho(); } }, '全員'),
+            me ? h('button', { type: 'button', class: 'btn sm', onclick: () => { who = new Set([me.id]); drawWho(); } }, '自分だけ') : null)),
+        h('div', { class: 'fld' }, h('span', { class: 'fld-l' }, '手配'), chips([{ id: 'booked', label: '取った' }, { id: 'todo', label: 'まだ取っていない' }], d.status, (v) => { d.status = v; })),
+        h('div', { class: 'row2' }, field('座席', seat), field('予約番号', code)),
+        h('span', { class: 'fld-h' }, '予約番号は、この旅行のメンバー全員に見えます。'),
+        field('料金(入れなくてもよい)', price),
+        field('メモ', memo),
+        field('予約のページのリンク(入れなくてもよい)', link),
+        h('label', { class: 'check' }, toChart, '工程表にも入れる(時刻があるとき)'),
+        err,
+        !isNew && t.by ? h('p', { class: 'fine' }, `最後に変えた人: ${t.by}　${fmtStamp(t.at)}`) : null,
+        h('div', { class: 'sheet-f' },
+          isNew ? null : h('button', { type: 'button', class: 'btn danger', onclick: () => { const undo = removeTicket(t); close(); toast('削除しました', { undo }); } }, '削除'),
+          h('button', { type: 'submit', class: 'btn pri grow' }, isNew ? '登録する' : '保存する'))));
+    });
+  }
+  /** 切符の形の表示。上をタップすると変更、下に座席と予約番号 */
+  function ticketCard(t, compact) {
+    const k = tkKind(t.kind), tm = tkTimes(t);
+    const clock = (m) => fmtClock(m - Math.floor(m / DAY) * DAY);
+    const dep = tm.sm != null ? clock(tm.sm) : '';
+    let arr = '';
+    if (tm.em != null) { const gap = Math.floor(tm.em / DAY) - Math.floor(tm.sm / DAY); arr = (gap === 1 ? '翌' : gap > 1 ? fmtDay(Math.floor(tm.em / DAY), false) + ' ' : '') + clock(tm.em); }
+    const kv = (label, val, extra) => (val ? h('span', { class: 'tk-kv' }, h('small', {}, label), h('b', {}, val), extra || null) : null);
+    const href = safeLink(t.link);
+    return h('article', { class: 'tk' + (t.status === 'todo' ? ' todo' : '') },
+      h('button', { type: 'button', class: 'tk-top', 'aria-label': `${tkTitle(t)} を変える`, onclick: () => editTicket(t) },
+        h('span', { class: 'tk-kind' }, icon(k.icon), h('span', {}, k.label), t.no ? h('b', { class: 'tk-no' }, t.no) : null, h('span', { class: 'sp' }),
+          compact && tm.day != null ? h('span', { class: 'tk-date num' }, fmtDay(tm.day)) : null, t.status === 'todo' ? h('span', { class: 'tag todo' }, 'まだ取っていない') : null),
+        k.to
+          ? h('span', { class: 'tk-route' }, h('span', { class: 'tk-st' }, h('b', {}, t.from || '—'), h('span', { class: 'num' }, dep || '　')), h('i', { class: 'tk-arrow', 'aria-hidden': 'true' }),
+            h('span', { class: 'tk-st end' }, h('b', {}, t.to || '—'), h('span', { class: 'num' }, arr || '　')))
+          : h('span', { class: 'tk-route one' }, h('span', { class: 'tk-st' }, t.from ? h('b', {}, t.from) : null, dep ? h('span', { class: 'num' }, [dep, arr].filter(Boolean).join('〜')) : null))),
+      h('div', { class: 'tk-bot' },
+        t.seat || t.code || (!compact && t.price) ? h('div', { class: 'tk-kvs' }, kv('座席', t.seat),
+          kv('予約番号', t.code, h('button', { type: 'button', class: 'btn sm', 'aria-label': '予約番号をコピー', onclick: async () => { toast((await copyText(t.code)) ? '予約番号をコピーしました' : 'コピーできませんでした'); } }, 'コピー')),
+          compact ? null : kv('料金', t.price)) : null,
+        !compact && t.memo ? h('p', { class: 'tk-memo' }, t.memo) : null,
+        h('div', { class: 'tk-foot' }, h('span', { class: 'tk-who' }, tkWhoNames(t).join('・')),
+          !compact && href ? h('a', { class: 'btn sm', href, target: '_blank', rel: 'noopener noreferrer' }, '予約のページを開く') : null)));
+  }
+  function drawTickets() {
+    const info = st().info, d0 = dateToDay(info.start), d1 = dateToDay(info.end || info.start), today = Math.floor(nowMin() / DAY);
+    const me = trip.me();
+    const all = st().tickets, shown = tkMine && me ? all.filter((t) => tkForAll(t) || tkMembers(t).includes(me.id)) : all;
+    const days = [...new Set(shown.map((t) => tkTimes(t).day))].sort((a, b) => a - b);
+    const list = h('div', { class: 'list tickets' },
+      h('button', { type: 'button', class: 'btn pri big', onclick: () => editTicket(null) }, '＋ チケットを登録する'),
+      all.length && me && st().members.length > 1 ? chips([{ id: 'all', label: 'みんなの分' }, { id: 'mine', label: '自分の分だけ' }], tkMine ? 'mine' : 'all', (v) => { tkMine = v === 'mine'; drawTickets(); }, { wrap: false }) : null,
+      !all.length ? h('p', { class: 'empty' }, '飛行機や新幹線などの便名・時刻・座席・予約番号を、ここにまとめておけます。登録すると、工程表にも自動で入ります。') : null,
+      all.length && !shown.length ? h('p', { class: 'empty' }, '自分の分のチケットは、まだありません。') : null,
+      days.map((day) => {
+        const p = dayParts(day);
+        return h('section', { class: 'ld' },
+          h('div', { class: 'ld-h' + (p.w === 0 ? ' sun' : p.w === 6 ? ' sat' : '') + (day === today ? ' today' : '') }, h('b', { class: 'num' }, `${p.m}/${p.d}`), h('span', { class: 'wd' }, `(${WD[p.w]})`),
+            day >= d0 && day <= d1 && d1 > d0 ? h('span', { class: 'nth' }, `${day - d0 + 1}日目`) : null),
+          shown.filter((t) => tkTimes(t).day === day).map((t) => ticketCard(t, false)));
+      }));
+    keepScroll(list);
   }
 
   /* --- チェックリスト --- */
